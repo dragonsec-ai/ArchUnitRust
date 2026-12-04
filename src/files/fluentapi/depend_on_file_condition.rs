@@ -1,4 +1,4 @@
-use crate::checkable::execute_logged_check;
+use crate::checkable::{execute_logged_check, finish_dependency_check};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -140,12 +140,15 @@ impl Checkable for DependOnFileCondition {
             let edges = project_edges(extraction.graph(), per_internal_edge());
             logger.log_progress(format!("internal dependencies={}", edges.len()))?;
 
-            Ok(gather_file_dependency_violations(
+            let violations = gather_file_dependency_violations(
                 &edges,
                 self.subject_filters(),
                 self.object_filters(),
                 self.is_negated(),
-            ))
+            );
+            finish_dependency_check(&extraction, violations, |source| {
+                selected.iter().any(|node| node.label == source)
+            })
         })
     }
 }

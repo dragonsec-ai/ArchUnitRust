@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::checkable::execute_logged_check;
+use crate::checkable::{execute_logged_check, finish_dependency_check};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -104,7 +104,9 @@ impl Checkable for CycleFreeFileCondition {
                 self.excluded_dependency_kinds(),
             );
             logger.log_progress(format!("cycles={}", cycles.len()))?;
-            Ok(gather_cycle_violations(cycles))
+            finish_dependency_check(&extraction, gather_cycle_violations(cycles), |source| {
+                labels.contains(source)
+            })
         })
     }
 }

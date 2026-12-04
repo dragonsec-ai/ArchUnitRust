@@ -1,8 +1,9 @@
 use super::{
-    CargoProject, Edge, ExtractionDiagnostic, Graph, SourceOptions, enumerate_source_files,
+    CargoProject, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
+    IncompleteDependencyAnalysis, SourceOptions, enumerate_source_files,
     extract_dependencies::extract_dependencies_from_sources,
 };
-use crate::common::ArchUnitError;
+use crate::common::{ArchUnitError, TechnicalError};
 
 /// A deterministic dependency graph together with non-fatal extraction diagnostics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +34,44 @@ impl GraphExtraction {
     #[must_use]
     pub fn into_graph(self) -> Graph {
         self.graph
+    }
+
+    pub(crate) fn require_complete_for(
+        &self,
+        includes_source: impl Fn(&str) -> bool,
+    ) -> Result<(), ArchUnitError> {
+        let blocking = self
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| match diagnostic.kind() {
+                ExtractionDiagnosticKind::ReadFile
+                | ExtractionDiagnosticKind::ParseFile
+                | ExtractionDiagnosticKind::MissingModule
+                | ExtractionDiagnosticKind::ModuleCycle
+                | ExtractionDiagnosticKind::InvalidPathAttribute => {
+                    includes_source(diagnostic.source())
+                }
+                ExtractionDiagnosticKind::AmbiguousModule => {
+                    includes_source(diagnostic.source())
+                        || diagnostic
+                            .candidates()
+                            .iter()
+                            .any(|candidate| includes_source(candidate))
+                }
+                ExtractionDiagnosticKind::AmbiguousReference
+                | ExtractionDiagnosticKind::UnknownReference => false,
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if blocking.is_empty() {
+            return Ok(());
+        }
+
+        Err(TechnicalError::with_source(
+            "could not verify the dependency rule",
+            IncompleteDependencyAnalysis::new(blocking),
+        )
+        .into())
     }
 }
 

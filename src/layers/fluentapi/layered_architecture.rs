@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::checkable::execute_logged_check;
+use crate::checkable::{execute_logged_check, finish_dependency_check};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -8,7 +8,7 @@ use crate::{
         extract_graph_with_options, gather_empty_test_violations, locate_project_from,
         per_internal_edge, project_edges, project_to_nodes,
     },
-    layers::{LayerDefinition, gather_layer_dependency_violations},
+    layers::{LayerDefinition, assertion::find_layer, gather_layer_dependency_violations},
     violation::Violation,
 };
 
@@ -252,7 +252,8 @@ impl Checkable for LayeredArchitecture {
             logger.log_progress(format!("project files={}", nodes.len()))?;
             let mut violations = Vec::new();
 
-            for source_layer in self.policy_source_layers() {
+            let policy_source_layers = self.policy_source_layers();
+            for &source_layer in &policy_source_layers {
                 if let Some(definition) = self
                     .layer_definitions
                     .iter()
@@ -294,7 +295,10 @@ impl Checkable for LayeredArchitecture {
                 .map(Violation::from),
             );
 
-            Ok(violations)
+            finish_dependency_check(&extraction, violations, |source| {
+                find_layer(source, &self.layer_definitions)
+                    .is_some_and(|layer| policy_source_layers.contains(layer.name.as_str()))
+            })
         })
     }
 }
