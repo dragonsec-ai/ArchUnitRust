@@ -1,44 +1,50 @@
-# ArchUnitRust
+# ArchUnitRust - Architecture Testing
 
-[![Crates.io](https://img.shields.io/crates/v/archunit.svg)](https://crates.io/crates/archunit)
-[![CI](https://github.com/LukasNiessen/ArchUnitRust/actions/workflows/ci.yml/badge.svg)](https://github.com/LukasNiessen/ArchUnitRust/actions/workflows/ci.yml)
-[![Documentation](https://github.com/LukasNiessen/ArchUnitRust/actions/workflows/pages.yml/badge.svg)](https://github.com/LukasNiessen/ArchUnitRust/actions/workflows/pages.yml)
+<p align="center" id="readme-top">
+  <img src="https://raw.githubusercontent.com/dragonsec-ai/ArchUnitRust/37e979f8151f303e53d9cb69728ed29c3336e18f/docs/assets/archunit-rust.png" width="150" height="150" alt="ArchUnitRust logo">
+</p>
+<p align="center">
+  <a href="https://github.com/dragonsec-ai/ArchUnitRust/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://github.com/dragonsec-ai/ArchUnitRust/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dragonsec-ai/ArchUnitRust/ci.yml?branch=main&amp;label=build%20%26%20tests" alt="Build &amp; tests"></a>
+  <a href="https://github.com/dragonsec-ai/ArchUnitRust"><img src="https://img.shields.io/github/stars/dragonsec-ai/ArchUnitRust.svg" alt="GitHub stars"></a><br>
+  <a href="https://crates.io/crates/archunit"><img src="https://img.shields.io/crates/dr/archunit.svg?color=007ec6" alt="Recent crates.io downloads"></a>
+  <a href="https://crates.io/crates/archunit"><img src="https://img.shields.io/crates/d/archunit.svg?label=total%20downloads&amp;color=007ec6" alt="Total crates.io downloads"></a>
+</p>
 
-Architecture tests for Cargo projects, expressed as ordinary Rust tests. ArchUnitRust is part of
-**ArchUnitEverything** — one architecture-testing library per language.
+Enforce architecture rules in Rust with ordinary Cargo tests. Catch dependency cycles, keep
+database code out of your API, and check that modules follow your architecture diagram.
+When a rule fails, the test output shows the files and references responsible.
 
-> **Status:** `archunit` 0.0.2 is published on crates.io, requires Rust 1.85 or newer, and remains
-> under active development.
+[Quickstart](#-5-min-quickstart) • [Demo](#-demo) • [Use cases](#-use-cases) • [Examples](#-example-projects) • [Features](#-features) • [Contributing](#-contributing) • [User guide](https://dragonsec-ai.github.io/ArchUnitRust/) • [API reference](https://dragonsec-ai.github.io/ArchUnitRust/api/archunit/)
 
-[User guide](https://lukasniessen.github.io/ArchUnitRust/) ·
-[API reference](https://lukasniessen.github.io/ArchUnitRust/api/archunit/)
+<a id="quickstart"></a>
 
-## ⚡ Install
+## ⚡ 5 min Quickstart
 
-ArchUnit rules belong in the project that they check, so add the crate as a development dependency:
+### Install
+
+Add [`archunit`](https://crates.io/crates/archunit) as a development dependency. It requires Rust 1.85 or newer.
 
 ```console
-cargo add --dev archunit@0.0.2
+cargo add --dev archunit@0.0.4
 ```
 
-The equivalent `Cargo.toml` entry is:
+You can also add the dependency in `Cargo.toml`.
 
 ```toml
 [dev-dependencies]
-archunit = "0.0.2"
+archunit = "0.0.4"
 ```
 
-Cargo resolves the registry version into `Cargo.lock`. Commit that lockfile when the consuming
-project normally tracks it.
+### Add a test
 
-## File rules
-
-### First rule: a file boundary
-
-Create `tests/architecture.rs`, adapt the two project-relative paths, and add this ten-line test:
+Suppose handlers live in `src/api/` and storage lives in `src/database/`. To catch a handler
+that imports the database directly, create `tests/architecture.rs` and use the paths from your
+own project.
 
 ```rust,no_run
 use archunit::{assert_passes, project_files};
+
 #[test]
 fn api_does_not_reach_database() {
     let rule = project_files()
@@ -46,323 +52,75 @@ fn api_does_not_reach_database() {
         .should_not()
         .depend_on_files()
         .in_path("src/database/**");
+
     assert_passes!(rule);
 }
 ```
 
-Run it with `cargo test --test architecture`. `project_files()` discovers the containing Cargo
-package or workspace, analyzes production targets, and returns a lazy rule value. `assert_passes!`
-executes the rule and reports every violation with its dependency evidence. No test-framework
-adapter or global initialization is required.
+### Run locally and in CI
+
+Run the boundary test from your project root.
+
+```sh
+cargo test --test architecture
+```
+
+Cargo also runs this test as part of the full suite. ArchUnitRust discovers the containing
+Cargo package or workspace and checks production targets. If the source selector matches no files,
+the test fails, so a renamed directory cannot silently disable the rule.
+
+To run the tests for every member of a Cargo workspace, use this command in CI.
+
+```sh
+cargo test --workspace
+```
+
+See [the failure output](#-reading-a-test-failure) for a handler that calls the database directly.
+
+<a id="demo"></a>
 
 ## 🎬 Demo
 
-https://github.com/user-attachments/assets/45f084a1-58da-4de2-89ed-5a2ba9ab12d0
+<https://github.com/user-attachments/assets/45f084a1-58da-4de2-89ed-5a2ba9ab12d0>
 
-### Fluent API grammar
+<a id="use-cases"></a>
 
-Check rules read from left to right:
+## 🐹 Use Cases
 
-```text
-entry point -> subject selectors -> mood -> condition -> optional condition selectors -> execute
-```
+- **Keep a service layered.** Let HTTP handlers call the application layer and let that layer call storage. A direct dependency from the handler to storage fails the test. [Named layer policies](#named-layer-policies)
+- **Use a diagram as a contract.** Group Rust files into components and check each dependency against the arrows in a PlantUML diagram. [Slice dependencies](#slice-dependencies)
+- **Plan a refactor.** Find the files that depend on a module, then export a dependency graph to share in code review. [Dependency graph snapshots](#dependency-graph-snapshots)
+- **Keep large types in check.** Put a ceiling on the method count for service types, or measure cohesion and coupling before deciding where to split a module. [Rust-native metrics](#rust-native-metrics)
 
-For file rules, each stage has a small, fixed vocabulary:
+## 🐲 Example Projects
 
-| Stage | API |
+| Example | What to look for |
 | --- | --- |
-| Entry point | `project_files()` or `project_files_in(path)` |
-| Subject selectors | `with_name`, `in_folder`, `in_path`, `in_file` |
-| Mood | `should()` or `should_not()` |
-| Conditions | `have_no_cycles`, `have_name`, `be_in_folder`, `be_in_path`, `depend_on_files`, `depend_on_external_modules`, `adhere_to` |
-| Execute | `assert_passes!(rule)`, `rule.check()`, or `rule.check_with(&options)` |
+| [A crate using the published library](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/fixtures/registry_consumer/tests/architecture.rs) | A single integration test keeps the API independent of persistence. |
+| [A layered Cargo project](https://github.com/dragonsec-ai/ArchUnitRust/tree/main/tests/fixtures/layered_project) | Follow the imports through the API, application and database modules, then see [the test that catches the forbidden edge](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/public_layers_api.rs). |
+| [ArchUnitRust’s own architecture tests](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/architecture.rs) | The crate checks dependencies between its own domains and detects executable cycles inside each one. |
 
-Chained subject selectors use AND semantics. Target selectors after `depend_on_files()` use OR
-semantics. A positive dependency condition is an allowlist for every outgoing dependency; a
-negated dependency condition is a denylist. Plain strings are case-sensitive, complete-candidate
-globs: `*` stays within one path segment, while `**` crosses separators. Builders consume and
-return values, so clone a partial builder when several rules share a scope.
+## 🐣 Features
 
-Every check is strict about stale selectors. A scope that selects no files returns an
-`EmptyTestViolation` instead of silently passing. Make an intentionally optional scope explicit:
+### Circular dependencies
+
+A pair of services can each compile while depending on one another. This test catches a
+cycle of any length among the files under `src/services/`.
 
 ```rust,no_run
-use archunit::{CheckOptions, assert_passes, project_files};
+use archunit::{assert_passes, project_files};
 
-let optional_rule = project_files()
-    .in_folder("generated/**")
-    .should()
-    .have_no_cycles();
-let options = CheckOptions::new().with_allow_empty_tests(true);
-
-assert_passes!(optional_rule, options);
-```
-
-### More file conditions
-
-Naming, placement, internal dependencies, external Cargo crates, and custom predicates all use the
-same grammar:
-
-```rust
-use archunit::{Checkable, FileInfo, project_files};
-
-let services = project_files()
-    .in_folder("src/services")
-    .should()
-    .have_name("*_service.rs");
-let approved_crates = project_files()
-    .should()
-    .depend_on_external_modules()
-    .matching("std")
-    .matching("serde");
-let manageable_files = project_files().in_path("src/**").should().adhere_to(
-    |file: &FileInfo| file.non_blank_line_count <= 200,
-    "contain at most 200 non-blank lines",
-);
-
-let _: [&dyn Checkable; 3] = [&services, &approved_crates, &manageable_files];
-```
-
-`FileInfo` exposes the normalized workspace-relative path, filename without extension, extension,
-containing directory, source text, and non-blank line count. Stored predicates are
-`Send + Sync + 'static`; captured configuration therefore needs owned, thread-safe values.
-
-## Feature guide
-
-The public API is re-exported from the `archunit` crate root. Its implemented feature areas each
-have a source-checked example below:
-
-| Feature area | Start with | Example |
-| --- | --- | --- |
-| File rules | `project_files()` | [File rules](#file-rules) |
-| Named layers | `project_layers()` | [Named layer policies](#named-layer-policies) |
-| Captured slices and PlantUML | `project_slices()` | [Slice dependencies](#slice-dependencies) |
-| Rust-native metrics | `metrics()` | [Rust-native metrics](#rust-native-metrics) |
-| Dependency graph reports | `project_graph()` | [Dependency graph snapshots](#dependency-graph-snapshots) |
-| Test integration and structured results | `assert_passes!` / `Checkable` | [Testing and framework-neutral results](#testing-and-framework-neutral-results) |
-
-All Rust snippets in this README are included in the crate documentation and compiled as doctests.
-The sections after this guide are the detailed reference for the implemented surface.
-
-## Known limitations
-
-- extraction is syntax-based: it does not expand macros or inspect build-script-generated source,
-  evaluates `cfg` branches as a conservative union, and exposes files rather than Rust items as
-  dependency nodes.
-
-These are explicit boundaries, not implied compatibility claims. See the
-[porting plan](docs/PORTING_PLAN.md#v01-boundary) for the complete v0.1 scope.
-
-## Pattern exclusions
-
-Every pattern selector still accepts a plain string. Wrap the same string with `pattern` when that
-one selector needs exclusions:
-
-```rust,no_run
-use archunit::{assert_passes, pattern, project_files};
-
-let rule = project_files()
-    .in_path(
-        pattern("src/**")
-            .except_in_folder("src/generated/**")
-            .except_with_name("*_generated.rs"),
-    )
-    .should_not()
-    .depend_on_files()
-    .in_path(pattern("src/database/**").except("src/database/public.rs"));
-
-assert_passes!(rule);
-```
-
-`except` and `except_all` inherit the parent selector target. Target-explicit alternatives are
-`except_in_path`, `except_in_folder`, `except_with_name`, and
-`except_for_types_matching`. Exclusions on one selector use OR semantics—matching any one removes
-the candidate from that parent match—while chained parent selectors retain their normal AND
-semantics. The same contract covers file scopes and predicates, dependency objects, layer
-definitions, graph queries, metric file/type scopes, and slice capture projections.
-
-Exclusions use the same glob/regex syntax, exact matching, separator normalization, and case policy
-as their parent factory. `defined_by` slice exclusions are globs; `defined_by_regex` exclusions are
-Rust regular expressions. An invalid parent or exclusion remains a user configuration error and is
-reported before Cargo project discovery.
-
-## Rust-native metrics
-
-Metrics expose immutable measurements rather than architecture verdicts. Count and LCOM families
-use Rust vocabulary; component-distance metrics combine file syntax with the complete internal
-dependency graph:
-
-```rust,no_run
-use archunit::{ArchUnitError, metrics};
-
-fn inspect_metrics() -> Result<(), ArchUnitError> {
-    let measurements = metrics()
-        .in_folder("src/**")
-        .distance()
-        .instability()
-        .measure()?;
-
-    for measurement in measurements {
-        println!("{}: {:.3}", measurement.identifier(), measurement.value());
-    }
-    Ok(())
-}
-```
-
-In v0.1 one distance component is one analyzed Rust source file. Abstractness is the ratio of traits
-to all declared types; instability uses distinct incoming and outgoing internal file dependencies.
-The remaining terminals are `distance_from_main_sequence()`, `coupling_factor()`, and
-`normalized_distance()`. File and type selectors choose reported components but do not shrink the
-coupling universe.
-
-The two discouraged regions are executable architecture rules with typed violations and the shared
-strict empty-selection guard:
-
-```rust,no_run
-use archunit::{assert_passes, metrics};
-
-let rule = metrics()
-    .in_folder("src/**")
-    .distance()
-    .not_in_zone_of_pain();
-
-assert_passes!(rule);
-```
-
-Project-specific metrics use generic callbacks over the full immutable Rust type model. The same
-selection can be measured repeatedly or consumed into a typed predicate rule:
-
-```rust,no_run
-use archunit::{TypeInfo, assert_passes, metrics};
-
-let member_count = metrics().custom_metric(
-    "member_count",
-    "methods plus fields must remain manageable",
-    |info: &TypeInfo| (info.methods().len() + info.fields().len()) as f64,
-);
-let rule = member_count.should_satisfy(|value, _info| value <= 20.0);
-
-assert_passes!(rule);
-```
-
-The calculation and predicate each run once per selected type on every execution. Panics from user
-callbacks propagate normally with their Rust backtrace; they are never converted into architecture
-violations. Non-finite custom values are preserved so a predicate can choose its own policy.
-
-Every metric selection supports exactly five numeric threshold verbs plus `should_satisfy`:
-
-```rust,no_run
-use archunit::{MetricSubject, assert_passes, metrics};
-
-let threshold = metrics()
-    .for_types_matching("*Service")
-    .count()
-    .method_count()
-    .should_be_below_or_equal(20.0);
-assert_passes!(threshold);
-
-let predicate = metrics()
-    .distance()
-    .instability()
-    .should_satisfy(|value, subject: &MetricSubject| {
-        subject.as_distance().is_some() && value <= 0.8
-    });
-assert_passes!(predicate);
-```
-
-The other threshold names are `should_be_below`, `should_be_above`, `should_be`, and
-`should_be_above_or_equal`; there are intentionally no synonyms. Thresholds must be finite and
-`should_be` uses exact `f64` equality. Use `should_satisfy` when a project needs an explicit
-floating-point tolerance. Built-in predicates receive `MetricSubject`; custom-metric predicates keep
-the more precise `TypeInfo` argument.
-
-Each built-in metric family can also be exported as one self-contained HTML document. The exporter
-adds `.html` when needed, creates missing parent directories, and returns the final path:
-
-```rust,no_run
-use archunit::{ArchUnitError, MetricsExportOptions, metrics};
-
-fn export_metrics() -> Result<(), ArchUnitError> {
-    let options = MetricsExportOptions::new()
-        .with_title("Service cohesion")
-        .with_timestamp(false);
-
-    metrics()
-        .for_types_matching("*Service")
-        .lcom()
-        .export_as_html_with("target/architecture/cohesion", &options)?;
-    Ok(())
-}
-```
-
-`count()`, `lcom()`, and `distance()` export every metric in their family from one project
-snapshot. `MetricsExporter` also renders or writes a `MetricsReportData` map directly. Reports have
-no scripts or network dependencies; names, values, and titles are HTML-escaped. Timestamps are UTC
-and can be disabled for byte-stable build artifacts. Custom CSS replaces the built-in stylesheet.
-
-## Detailed inspection and readable output
-
-Checks are quiet by default. Logging is enabled only by putting a `LoggingOptions` value into the
-`CheckOptions` passed to that check; the crate never configures a global logger:
-
-```rust,no_run
-use archunit::{
-    ArchUnitError, CheckOptions, Checkable, LogFileMode, LogLevel, LoggingOptions, project_files,
-};
-
-fn check_boundaries() -> Result<(), ArchUnitError> {
-    let logging = LoggingOptions::new()
-        .with_level(LogLevel::Debug)
-        .with_console_output(false)
-        .with_file_output("target/architecture-logs")
-        .with_file_mode(LogFileMode::Overwrite);
-    let log_path = logging
-        .file_path()
-        .expect("file output exposes its artifact path")
-        .to_path_buf();
-    let options = CheckOptions::new().with_logging(logging);
+#[test]
+fn services_are_cycle_free() {
     let rule = project_files()
-        .in_folder("src/api/**")
-        .should_not()
-        .depend_on_files()
-        .in_folder("src/database/**");
-
-    let violations = rule.check_with(&options)?;
-    println!("CI log: {}", log_path.display());
-    assert!(violations.is_empty());
-    Ok(())
+        .in_path("src/services/**")
+        .should()
+        .have_no_cycles();
+    assert_passes!(rule);
 }
 ```
 
-`LoggingOptions::new()` logs at `Info` level to the console. `Debug` is the fullest inspection
-level: cache hit/miss and source options, every discovered file and resolved dependency, extraction
-diagnostics, selected files/layers/slices, metric values and thresholds, and violation details.
-Graph reports also log their query, selected nodes, aggregated edges, and summary. `Info` shows
-check boundaries; violations and failed verdicts use `Warn`, while execution errors use `Error`. The fixed
-event vocabulary is `start check`, `end check`, `log progress`, `log violation`, and `log metric`.
-Ordinary `debug`, `info`, `warn`, and `error` records are also available through `CheckLogger` for
-custom `Checkable` implementations.
-
-For a highlighted terminal transcript, add `.with_console_color(true)` to the logging options.
-Debug is cyan, info green, warnings yellow, and errors red. ANSI requires an explicit request and an interactive console, respects `NO_COLOR` and `CI`,
-and never appears in redirected output or log files. Debug inspection reads the graph and selected values already used by the
-check; it does not rerun predicates or change violations. Logging I/O failures retain their
-existing error behavior.
-
-For test failures, `ResultFactory` already assembles numbered, indented explanations with
-selectors, dependency evidence, cycles, and metric values. Use
-`TestResultOptions::new().with_color(ColorChoice::Always)` for ANSI highlighting,
-`ColorChoice::Never` for plain CI artifacts, or the default `Auto`.
-
-File output creates missing directories and chooses a collision-resistant, UTC-timestamped `.log`
-filename. `file_path()` exposes that path before execution so CI can archive it. `Append` preserves
-an existing file; `Overwrite` truncates it once before the first record. Clones of one configuration
-share only the lock and initialization state for that explicit file, making concurrent checks safe
-without introducing ambient process state. A logger with neither console nor file output is a user
-configuration error detected before project discovery. Filesystem and console failures are
-technical check errors rather than silently lost diagnostics.
-
-## Named layer policies
+### Named layer policies
 
 Layers turn a set of file selectors into a compact dependency policy. The target list is a borrowed
 slice in Rust; an empty allowlist seals a layer against every cross-layer dependency:
@@ -399,7 +157,161 @@ with either endpoint outside every declared layer are ignored.
 one file edge produces at most one layer violation even when both policies reject it. Source layers
 used by a policy receive the same strict empty-selection guard as file rules.
 
-## Slice dependencies
+<a id="more-file-conditions"></a>
+
+### File rules
+
+These three rules check service filenames, restrict which external crates a file may use, and
+apply a custom line-count condition. Pass any of them to `assert_passes!` to run it.
+
+```rust
+use archunit::{Checkable, FileInfo, project_files};
+
+let services = project_files()
+    .in_folder("src/services")
+    .should()
+    .have_name("*_service.rs");
+let approved_crates = project_files()
+    .should()
+    .depend_on_external_modules()
+    .matching("std")
+    .matching("serde");
+let manageable_files = project_files().in_path("src/**").should().adhere_to(
+    |file: &FileInfo| file.non_blank_line_count <= 200,
+    "contain at most 200 non-blank lines",
+);
+
+let _: [&dyn Checkable; 3] = [&services, &approved_crates, &manageable_files];
+```
+
+`FileInfo` exposes the normalized workspace-relative path, filename without extension, extension,
+containing directory, source text, and non-blank line count. Stored predicates are
+`Send + Sync + 'static`; captured configuration therefore needs owned, thread-safe values.
+
+### Rust-native metrics
+
+#### Metric thresholds
+
+The first rule limits each service type to 20 methods. The second applies a project-specific
+threshold to instability.
+
+```rust,no_run
+use archunit::{MetricSubject, assert_passes, metrics};
+
+let threshold = metrics()
+    .for_types_matching("*Service")
+    .count()
+    .method_count()
+    .should_be_below_or_equal(20.0);
+assert_passes!(threshold);
+
+let predicate = metrics()
+    .distance()
+    .instability()
+    .should_satisfy(|value, subject: &MetricSubject| {
+        subject.as_distance().is_some() && value <= 0.8
+    });
+assert_passes!(predicate);
+```
+
+The other threshold names are `should_be_below`, `should_be_above`, `should_be`, and
+`should_be_above_or_equal`; there are intentionally no synonyms. Thresholds must be finite and
+`should_be` uses exact `f64` equality. Use `should_satisfy` when a project needs an explicit
+floating-point tolerance. Built-in predicates receive `MetricSubject`; custom-metric predicates keep
+the more precise `TypeInfo` argument.
+
+#### Measuring coupling and cohesion
+
+Use count metrics to limit the number of methods on a service, LCOM to measure cohesion, and
+distance metrics to inspect coupling. To see which files depend heavily on other modules,
+print their instability scores.
+
+```rust,no_run
+use archunit::{ArchUnitError, metrics};
+
+fn inspect_metrics() -> Result<(), ArchUnitError> {
+    let measurements = metrics()
+        .in_folder("src/**")
+        .distance()
+        .instability()
+        .measure()?;
+
+    for measurement in measurements {
+        println!("{}: {:.3}", measurement.identifier(), measurement.value());
+    }
+    Ok(())
+}
+```
+
+Each analyzed Rust source file is one distance component. Abstractness is the ratio of traits
+to all declared types; instability uses distinct incoming and outgoing internal file dependencies.
+The remaining terminals are `distance_from_main_sequence()`, `coupling_factor()`, and
+`normalized_distance()`. File and type selectors choose reported components but do not shrink the
+coupling universe.
+
+The two discouraged regions are executable architecture rules with typed violations and the shared
+strict empty-selection guard:
+
+```rust,no_run
+use archunit::{assert_passes, metrics};
+
+let rule = metrics()
+    .in_folder("src/**")
+    .distance()
+    .not_in_zone_of_pain();
+
+assert_passes!(rule);
+```
+
+#### Custom metrics
+
+Project-specific metrics use generic callbacks over the full immutable Rust type model. The same
+selection can be measured repeatedly or consumed into a typed predicate rule:
+
+```rust,no_run
+use archunit::{TypeInfo, assert_passes, metrics};
+
+let member_count = metrics().custom_metric(
+    "member_count",
+    "methods plus fields must remain manageable",
+    |info: &TypeInfo| (info.methods().len() + info.fields().len()) as f64,
+);
+let rule = member_count.should_satisfy(|value, _info| value <= 20.0);
+
+assert_passes!(rule);
+```
+
+The calculation and predicate each run once per selected type on every execution. Panics from user
+callbacks propagate normally with their Rust backtrace; they are never converted into architecture
+violations. Non-finite custom values are preserved so a predicate can choose its own policy.
+
+#### HTML reports
+
+Each built-in metric family can also be exported as one self-contained HTML document. The exporter
+adds `.html` when needed, creates missing parent directories, and returns the final path:
+
+```rust,no_run
+use archunit::{ArchUnitError, MetricsExportOptions, metrics};
+
+fn export_metrics() -> Result<(), ArchUnitError> {
+    let options = MetricsExportOptions::new()
+        .with_title("Service cohesion")
+        .with_timestamp(false);
+
+    metrics()
+        .for_types_matching("*Service")
+        .lcom()
+        .export_as_html_with("target/architecture/cohesion", &options)?;
+    Ok(())
+}
+```
+
+`count()`, `lcom()`, and `distance()` export every metric in their family from one project
+snapshot. `MetricsExporter` also renders or writes a `MetricsReportData` map directly. Reports have
+no scripts or network dependencies; names, values, and titles are HTML-escaped. Timestamps are UTC
+and can be disabled for byte-stable build artifacts. Custom CSS replaces the built-in stylesheet.
+
+### Slice dependencies
 
 Slices derive architectural component names from project-relative Rust file paths. A portable slice
 pattern must contain exactly one `(**)` capture; that capture names the slice:
@@ -503,7 +415,7 @@ Use `to_plantuml_with` and `export_as_plantuml_with` for explicit `CheckOptions`
 `PlantUmlParser`, `PlantUmlDiagram`, `PlantUmlDependency`, and `PlantUmlRenderer` APIs work entirely
 on in-memory values.
 
-## Dependency graph snapshots
+### Dependency graph snapshots
 
 Graph reports first build one renderer-neutral snapshot. Every query modifier is immutable and lazy;
 only `snapshot()` or `summary()` locates and extracts the Cargo project:
@@ -543,7 +455,7 @@ summary counts. `raw_edge_count` counts selected merged file-to-file edges befor
 `edge_count` counts the final aggregated edges. This snapshot is the single input contract for every
 output format.
 
-## Dependency graph renderers
+### Dependency graph renderers
 
 The graph builder renders DOT, Mermaid, D2, CSV, JSON, and self-contained HTML. Each format has a
 `to_*()` string terminal and an `export_as_*()` UTF-8 file terminal. Export creates missing parent
@@ -580,7 +492,93 @@ CSV contains one row per aggregated edge. JSON contains the complete snapshot co
 its CSS and portable source views directly in the document: it has no scripts, remote assets, or
 network dependency.
 
-## Testing and framework-neutral results
+## 🔎 Pattern Matching
+
+### Fluent API grammar
+
+Check rules read from left to right:
+
+```text
+entry point -> subject selectors -> mood -> condition -> optional condition selectors -> execute
+```
+
+For file rules, each stage has a small, fixed vocabulary:
+
+| Stage | API |
+| --- | --- |
+| Entry point | `project_files()` or `project_files_in(path)` |
+| Subject selectors | `with_name`, `in_folder`, `in_path`, `in_file` |
+| Mood | `should()` or `should_not()` |
+| Conditions | `have_no_cycles`, `have_name`, `be_in_folder`, `be_in_path`, `depend_on_files`, `depend_on_external_modules`, `adhere_to` |
+| Execute | `assert_passes!(rule)`, `rule.check()`, or `rule.check_with(&options)` |
+
+Chained subject selectors use AND semantics. Target selectors after `depend_on_files()` use OR
+semantics. A positive dependency condition is an allowlist for every outgoing dependency; a
+negated dependency condition is a denylist. Plain strings are case-sensitive, complete-candidate
+globs: `*` stays within one path segment, while `**` crosses separators. Builders consume and
+return values, so clone a partial builder when several rules share a scope.
+
+Every check is strict about stale selectors. A scope that selects no files returns an
+`EmptyTestViolation` instead of silently passing. Make an intentionally optional scope explicit:
+
+```rust,no_run
+use archunit::{CheckOptions, assert_passes, project_files};
+
+let optional_rule = project_files()
+    .in_folder("generated/**")
+    .should()
+    .have_no_cycles();
+let options = CheckOptions::new().with_allow_empty_tests(true);
+
+assert_passes!(optional_rule, options);
+```
+
+### Pattern exclusions
+
+Every pattern selector still accepts a plain string. Wrap the same string with `pattern` when that
+one selector needs exclusions:
+
+```rust,no_run
+use archunit::{assert_passes, pattern, project_files};
+
+let rule = project_files()
+    .in_path(
+        pattern("src/**")
+            .except_in_folder("src/generated/**")
+            .except_with_name("*_generated.rs"),
+    )
+    .should_not()
+    .depend_on_files()
+    .in_path(pattern("src/database/**").except("src/database/public.rs"));
+
+assert_passes!(rule);
+```
+
+`except` and `except_all` inherit the parent selector target. Target-explicit alternatives are
+`except_in_path`, `except_in_folder`, `except_with_name`, and
+`except_for_types_matching`. Exclusions on one selector use OR semantics—matching any one removes
+the candidate from that parent match—while chained parent selectors retain their normal AND
+semantics. The same contract covers file scopes and predicates, dependency objects, layer
+definitions, graph queries, metric file/type scopes, and slice capture projections.
+
+Exclusions use the same glob/regex syntax, exact matching, separator normalization, and case policy
+as their parent factory. `defined_by` slice exclusions are globs; `defined_by_regex` exclusions are
+Rust regular expressions. An invalid parent or exclusion remains a user configuration error and is
+reported before Cargo project discovery.
+
+## 📢 Reading a Test Failure
+
+If a handler in `src/api/mod.rs` calls `crate::database::query()` in `src/database/mod.rs`,
+the assertion reports the dependency and the kind of reference that introduced it.
+
+```text
+Found 1 architecture violation:
+
+  1. File dependency violation
+     File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'. Evidence: src/api/mod.rs -> src/database/mod.rs [path_reference].
+```
+
+### Testing and framework-neutral results
 
 `assert_passes!(rule)` and `assert_passes!(rule, check_options)` are the native integration for
 ordinary `#[test]` functions. They preserve both formatted architecture violations and classified
@@ -627,7 +625,84 @@ let graph = Graph::from_edges([dependency.clone()]);
 assert_eq!(graph.edges(), &[dependency]);
 ```
 
-## Rust dependency extraction
+<a id="detailed-inspection-and-readable-output"></a>
+
+## 📝 Debug Logging & Configuration
+
+Checks are quiet by default. Logging is enabled only by putting a `LoggingOptions` value into the
+`CheckOptions` passed to that check; the crate never configures a global logger:
+
+```rust,no_run
+use archunit::{
+    ArchUnitError, CheckOptions, Checkable, LogFileMode, LogLevel, LoggingOptions, project_files,
+};
+
+fn check_boundaries() -> Result<(), ArchUnitError> {
+    let logging = LoggingOptions::new()
+        .with_level(LogLevel::Debug)
+        .with_console_output(false)
+        .with_file_output("target/architecture-logs")
+        .with_file_mode(LogFileMode::Overwrite);
+    let log_path = logging
+        .file_path()
+        .expect("file output exposes its artifact path")
+        .to_path_buf();
+    let options = CheckOptions::new().with_logging(logging);
+    let rule = project_files()
+        .in_folder("src/api/**")
+        .should_not()
+        .depend_on_files()
+        .in_folder("src/database/**");
+
+    let violations = rule.check_with(&options)?;
+    println!("CI log: {}", log_path.display());
+    assert!(violations.is_empty());
+    Ok(())
+}
+```
+
+`LoggingOptions::new()` logs at `Info` level to the console. `Debug` is the fullest inspection
+level: cache hit/miss and source options, every discovered file and resolved dependency, extraction
+diagnostics, selected files/layers/slices, metric values and thresholds, and violation details.
+Graph reports also log their query, selected nodes, aggregated edges, and summary. `Info` shows
+check boundaries; violations and failed verdicts use `Warn`, while execution errors use `Error`. The fixed
+event vocabulary is `start check`, `end check`, `log progress`, `log violation`, and `log metric`.
+Ordinary `debug`, `info`, `warn`, and `error` records are also available through `CheckLogger` for
+custom `Checkable` implementations.
+
+For a highlighted terminal transcript, add `.with_console_color(true)` to the logging options.
+Debug is cyan, info green, warnings yellow, and errors red. ANSI requires an explicit request and an interactive console, respects `NO_COLOR` and `CI`,
+and never appears in redirected output or log files. Debug inspection reads the graph and selected values already used by the
+check; it does not rerun predicates or change violations. Logging I/O failures retain their
+existing error behavior.
+
+For test failures, `ResultFactory` already assembles numbered, indented explanations with
+selectors, dependency evidence, cycles, and metric values. Use
+`TestResultOptions::new().with_color(ColorChoice::Always)` for ANSI highlighting,
+`ColorChoice::Never` for plain CI artifacts, or the default `Auto`.
+
+File output creates missing directories and chooses a collision-resistant, UTC-timestamped `.log`
+filename. `file_path()` exposes that path before execution so CI can archive it. `Append` preserves
+an existing file; `Overwrite` truncates it once before the first record. Clones of one configuration
+share only the lock and initialization state for that explicit file, making concurrent checks safe
+without introducing ambient process state. A logger with neither console nor file output is a user
+configuration error detected before project discovery. Filesystem and console failures are
+technical check errors rather than silently lost diagnostics.
+
+## 🔲 Core Modules
+
+| Start with | Guide | Use it to |
+| --- | --- | --- |
+| `project_files()` | [Files](https://dragonsec-ai.github.io/ArchUnitRust/files.html) | Select files by path or name, then check imports, naming conventions and cycles. |
+| `project_layers()` | [Layers](https://dragonsec-ai.github.io/ArchUnitRust/layers.html) | Declare named layers and list the dependencies each layer may have. |
+| `project_slices()` | [Slices](https://dragonsec-ai.github.io/ArchUnitRust/slices.html) | Capture components from paths and check a PlantUML contract. |
+| `metrics()` | [Metrics](https://dragonsec-ai.github.io/ArchUnitRust/metrics.html) | Measure types and files, apply thresholds, and export HTML reports. |
+| `project_graph()` | [Graphs](https://dragonsec-ai.github.io/ArchUnitRust/graph.html) | Query dependencies and render a diagram or a machine-readable snapshot. |
+| `assert_passes!` | [Running a rule](https://dragonsec-ai.github.io/ArchUnitRust/running.html) | Run rules with Cargo and inspect the resulting violations. |
+
+## 🕵️ Technical Deep Dive
+
+### Rust dependency extraction
 
 `extract_graph` discovers Cargo workspace sources, follows Rust module layout, classifies internal
 and external dependencies, merges parallel edges, and returns non-fatal extraction diagnostics with
@@ -648,9 +723,16 @@ The optional scope matches the written Rust path exactly or by `::` prefix. The 
 suppress separate qualified-path expressions, and ignored imports still establish aliases for
 resolving those expressions.
 
-## Executable self-architecture
+### Known limitations
 
-ArchUnitRust dogfoods its public API in [`tests/architecture.rs`](tests/architecture.rs). The suite
+The dependency graph has one node per source file. The extractor reads Rust syntax and combines
+all `cfg` branches, so it can report a dependency that is absent on a particular target. It skips
+macro expansion and build-script-generated source. A file that fails to parse produces a diagnostic
+and is skipped. See [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
+
+### Executable self-architecture
+
+ArchUnitRust dogfoods its public API in [`tests/architecture.rs`](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/architecture.rs). The suite
 keeps `common` limited to itself, the standard library, and the explicit Rust analysis toolchain;
 forbids dependencies between the `files`, `graph`, `layers`, `metrics`, and `slices` domains; and
 prevents implementation files from importing through `src/lib.rs`. `lib.rs` is therefore an
@@ -678,8 +760,37 @@ If the same source-target pair also has a `Use`, `PathReference`, or other retai
 in the cycle graph with that evidence. The self-suite applies this rule independently to the
 top-level aggregation files and every architectural unit. This preserves the deliberate closed
 `Violation`/`Checkable` aggregation seam while still rejecting cycles inside any unit. See
-[ADR 0022](docs/adr/0022-enforce-rust-aware-self-architecture.md) for the dependency directions and
+[ADR 0022](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/docs/adr/0022-enforce-rust-aware-self-architecture.md) for the dependency directions and
 trade-offs.
 
-Siblings: [ArchUnitTS](https://github.com/LukasNiessen/ArchUnitTS) ·
-[ArchUnitPython](https://github.com/LukasNiessen/ArchUnitPython)
+## ℹ️ FAQ
+
+**Where do architecture tests go?** Put them in `tests/architecture.rs` alongside your other
+integration tests. For a rule that checks a specific crate or workspace, pass its directory or
+manifest to `project_files_in(path)`. [Running a rule](https://dragonsec-ai.github.io/ArchUnitRust/running.html)
+
+**Why does a rule fail after I rename a folder?** A selector that matches no files produces an
+`EmptyTestViolation`. Update the path or opt into empty matches for that specific rule if the folder
+is optional. [Fluent API grammar](#fluent-api-grammar)
+
+**How do I exclude generated files?** Attach an exclusion to the selector for the generated
+directory or filename. Other rules can still check those files. [Pattern exclusions](#pattern-exclusions)
+
+## 🦊 Contributing
+
+To run the project’s checks and propose a change, follow the [contributing guide](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/CONTRIBUTING.md).
+Report a bug or suggest a new rule in [GitHub Issues](https://github.com/dragonsec-ai/ArchUnitRust/issues).
+
+<a id="related-projects"></a>
+
+## 💟 Community
+
+ArchUnitRust is part of **ArchUnitEverything**, a family of architecture-testing libraries inspired
+by ArchUnit. Explore the sibling projects for [TypeScript](https://github.com/LukasNiessen/ArchUnitTS),
+[Python](https://github.com/LukasNiessen/ArchUnitPython), and [Ruby](https://github.com/dragonsec-ai/ArchUnitRuby).
+
+## 📄 License
+
+ArchUnitRust is available under the [MIT license](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/LICENSE).
+
+[Back to top](#readme-top)
