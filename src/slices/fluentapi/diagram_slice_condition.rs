@@ -1,4 +1,4 @@
-use crate::checkable::execute_logged_check;
+use crate::checkable::{execute_logged_check, finish_dependency_check};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -111,12 +111,16 @@ impl Checkable for DiagramSliceCondition {
             })?;
             let projected = self.projection().project(graph);
             logger.log_progress(format!("projected dependencies={}", projected.len()))?;
-            Ok(
+            let violations =
                 gather_diagram_adherence_violations(&projected, &diagram, self.options())
                     .into_iter()
                     .map(Violation::from)
-                    .collect(),
-            )
+                    .collect();
+            finish_dependency_check(&extraction, violations, |source| {
+                self.projection().label_for(source).is_some_and(|slice| {
+                    !self.options().ignore_orphan_slices || diagram.components.contains(&slice)
+                })
+            })
         })
     }
 }

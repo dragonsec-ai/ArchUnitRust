@@ -29,3 +29,4 @@ rewriting history after released behavior depends on it.
 - [0023: Publish a source-checked guide beside rustdoc](0023-publish-a-source-checked-guide-beside-rustdoc.md)
 - [0024: Split CI by evidence and supported host](0024-split-ci-by-evidence-and-supported-host.md)
 - [0025: Bootstrap once, then publish with short-lived credentials](0025-bootstrap-then-use-trusted-publishing.md)
+- [0026: Treat known gaps in selected source as incomplete dependency checks](0026-report-incomplete-dependency-checks.md)

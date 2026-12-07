@@ -60,6 +60,23 @@ internal or external dependencies, custom file predicates, layers, slices, metri
 metrics, numeric thresholds, and metric predicates. `ViolationFactory` and `ResultFactory` turn
 that data into consistent test output only at the reporting edge.
 
+### Incomplete dependency analysis
+
+File dependency and cycle checks, layer policies, and slice dependency and diagram checks
+return a technical error when a failure to read or parse selected source, or to discover one of
+its Rust modules, would otherwise leave the rule with a passing result. The error shows the source
+path, diagnostic kind, and line when available. An observed violation remains a rule failure even
+when the graph is incomplete. An empty selection still follows the empty-selection policy.
+
+The rule checks the source side of its policy. For ambiguous module discovery, a selected candidate
+file can also make the verdict incomplete. Diagnostics outside that scope and unknown or ambiguous
+qualified references remain visible in graph extraction and debug logs. Reference resolution is
+syntax-based and unresolved names can occur in otherwise valid Rust.
+
+To inspect blocking diagnostics in code, get the error's source through
+`std::error::Error::source` and downcast it to `IncompleteDependencyAnalysis`. Use the graph
+extraction API for a partial graph together with all of its diagnostics.
+
 ## Check options
 
 `CheckOptions::new()` is strict, quiet, cache-friendly, and production-only. Its consuming modifiers

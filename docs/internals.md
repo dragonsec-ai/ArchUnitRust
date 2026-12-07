@@ -43,6 +43,10 @@ inspect build-script-generated source, evaluate the active target's `cfg` expres
 rust-analyzer semantic parity, or expose item-level architecture nodes. `cfg` branches are analyzed
 as a conservative union; non-fatal ambiguities remain available as `ExtractionDiagnostic` values.
 
+Dependency assertions use those same diagnostics to distinguish a verified pass from a known
+failure to analyze selected source. Graph extraction and reporting can still inspect a partial
+graph. See [running a rule](running.md#incomplete-dependency-analysis) for the scope of the check.
+
 ## Repository layout
 
 ```text

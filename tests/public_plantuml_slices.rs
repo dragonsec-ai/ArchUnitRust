@@ -117,16 +117,16 @@ fn orphan_modifier_ignores_only_dependencies_outside_declared_components() {
 
 #[test]
 fn external_modifier_hides_cargo_modules_without_hiding_internal_edges() {
-    let diagram = "@startuml\n\
-                   component [app]\n\
-                   component [macros]\n\
-                   [app] --> [macros]\n\
-                   @enduml";
-    let scope = project_slices_in(fixture("extraction_workspace"))
-        .defined_by("crates/(**)/")
+    let diagram = "component [consumer]\ncomponent [api]\n[consumer] --> [api]";
+    let scope = project_slices_in(fixture("incomplete_dependency_project"))
+        .defined_by_regex(r"^src/(consumer|api)\.rs$")
         .should();
     let strict = scope.clone().adhere_to_diagram(diagram);
-    let external = scope.ignoring_external_slices().adhere_to_diagram(diagram);
+    let external = scope.ignoring_external_slices();
+    let internal_forbidden = external
+        .clone()
+        .adhere_to_diagram("component [consumer]\ncomponent [api]");
+    let external = external.adhere_to_diagram(diagram);
 
     let strict = strict
         .check()
@@ -138,9 +138,18 @@ fn external_modifier_hides_cargo_modules_without_hiding_internal_edges() {
     assert!(strict.iter().any(|violation| {
         violation
             .as_slice_dependency()
-            .is_some_and(|data| data.target_slice == "tokio")
+            .is_some_and(|data| data.target_slice == "std")
     }));
     assert!(external.is_empty());
+    let violations = internal_forbidden
+        .check()
+        .expect("an internal edge should remain subject to the diagram");
+    let [violation] = violations.as_slice() else {
+        panic!("expected exactly one internal edge violation, got {violations:?}");
+    };
+    let data = violation.as_slice_dependency().expect("slice violation");
+    assert_eq!(data.source_slice, "consumer");
+    assert_eq!(data.target_slice, "api");
 }
 
 #[test]

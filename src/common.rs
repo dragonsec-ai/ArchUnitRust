@@ -11,9 +11,10 @@ pub use error::{ArchUnitError, TechnicalError, UserError};
 pub use extraction::{
     CargoProject, CargoTarget, CargoTargetKind, DEFAULT_EXCLUDED_DIRECTORIES, DependencyExtraction,
     DependencyReference, DependencyTarget, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind,
-    Graph, GraphExtraction, ImportKind, ImportKindSet, ProjectLocator, SourceFile, SourceOptions,
-    clear_graph_cache, enumerate_source_files, extract_dependencies, extract_graph,
-    extract_graph_with_options, locate_project, locate_project_from,
+    Graph, GraphExtraction, ImportKind, ImportKindSet, IncompleteDependencyAnalysis,
+    ProjectLocator, SourceFile, SourceOptions, clear_graph_cache, enumerate_source_files,
+    extract_dependencies, extract_graph, extract_graph_with_options, locate_project,
+    locate_project_from,
 };
 pub use fluentapi::CheckOptions;
 pub use logging::{CheckLogger, LogEventKind, LogFileMode, LogLevel, LogRecord, LoggingOptions};

@@ -1,4 +1,4 @@
-use crate::checkable::execute_logged_check;
+use crate::checkable::{execute_logged_check, finish_dependency_check};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -106,14 +106,19 @@ impl Checkable for ForbiddenSliceDependencyCondition {
 
             let projected = self.projection().project(graph);
             logger.log_progress(format!("projected dependencies={}", projected.len()))?;
-            Ok(gather_forbidden_slice_dependency_violations(
+            let violations = gather_forbidden_slice_dependency_violations(
                 &projected,
                 self.source_slice(),
                 self.target_slice(),
             )
             .into_iter()
             .map(Violation::from)
-            .collect())
+            .collect();
+            finish_dependency_check(&extraction, violations, |source| {
+                self.projection()
+                    .label_for(source)
+                    .is_some_and(|slice| slice == self.source_slice())
+            })
         })
     }
 }

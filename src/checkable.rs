@@ -1,8 +1,8 @@
 //! The execution contract shared by every terminal architecture rule.
 
-use crate::common::CheckLogger;
 use crate::common::error::ArchUnitError;
 use crate::common::fluentapi::CheckOptions;
+use crate::common::{CheckLogger, GraphExtraction};
 use crate::violation::Violation;
 
 /// The complete outcome of running one architecture rule.
@@ -10,6 +10,17 @@ use crate::violation::Violation;
 /// `Ok(Vec::new())` passes, `Ok` with violations is an architecture disagreement, and `Err` means
 /// no verdict could be reached.
 pub type CheckResult = Result<Vec<Violation>, ArchUnitError>;
+
+pub(crate) fn finish_dependency_check(
+    extraction: &GraphExtraction,
+    violations: Vec<Violation>,
+    includes_source: impl Fn(&str) -> bool,
+) -> CheckResult {
+    if violations.is_empty() {
+        extraction.require_complete_for(includes_source)?;
+    }
+    Ok(violations)
+}
 
 pub(crate) fn execute_logged_check<Operation>(
     rule_name: &'static str,

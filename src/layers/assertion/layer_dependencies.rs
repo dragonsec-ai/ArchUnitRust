@@ -42,7 +42,10 @@ pub fn gather_layer_dependency_violations(
         .collect()
 }
 
-fn find_layer<'a>(file_path: &str, layers: &'a [LayerDefinition]) -> Option<&'a LayerDefinition> {
+pub(in crate::layers) fn find_layer<'a>(
+    file_path: &str,
+    layers: &'a [LayerDefinition],
+) -> Option<&'a LayerDefinition> {
     layers.iter().find(|layer| layer.matches(file_path))
 }
 
