@@ -86,7 +86,8 @@ are:
 | --- | --- |
 | `with_allow_empty_tests(bool)` | opt out of the strict empty-selection guard |
 | `with_logging(LoggingOptions)` | enable this check's explicit logger |
-| `with_clear_cache(bool)` | discard a matching extraction cache entry before this run |
+| `with_fresh_graph(bool)` | read current Rust sources for this check while leaving the shared graph cache alone |
+| `with_clear_cache(bool)` | clear the process-wide graph cache before running this check |
 | `with_test_sources(bool)` | include Cargo test, example, and benchmark targets |
 
 Pass the value to `check_with(&options)` or as the macro's second argument:
@@ -128,9 +129,28 @@ new graph cache entry. If you reuse a `CargoProject` directly, locate it again t
 
 ## Cache behavior
 
-Extraction results are memoized by project identity and source options. Repeated rules in one test
-process can share the same immutable graph. Use `with_clear_cache(true)` when the process changed
-source files after a previous check, or call `clear_graph_cache()` for an explicit global reset.
+Graph-based checks reuse immutable extraction results by default when the discovered Cargo project
+and effective source options match. Cargo tests and long-lived callers have the same default.
+Regular fluent checks discover the project's metadata and workspace exclusions again. Changes to
+that discovery select a different cache entry, while edits to Rust files alone can leave a cached
+graph stale.
+
+Use `with_fresh_graph(true)` when a check needs the current Rust files after an edit. It bypasses
+the graph cache for that call and leaves existing snapshots available for parallel callers.
+Use it on each check that needs current sources. The lower-level graph API still uses the
+`CargoProject` you supply, so discover the project again after editing Cargo metadata or
+`.archignore`.
+
+```rust,no_run
+use archunit::{CheckOptions, assert_passes, project_files};
+
+let rule = project_files().in_path("src/**").should().have_no_cycles();
+assert_passes!(rule, CheckOptions::new().with_fresh_graph(true));
+```
+
+`clear_graph_cache()` and `with_clear_cache(true)` reset the graph cache for the entire process.
+When both options are enabled, the check clears the shared entries and then runs without caching
+its own result. Debug logging reports `hit`, `miss`, or `bypass` for graph extraction.
 
 ## Per-check logging
 

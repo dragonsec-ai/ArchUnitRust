@@ -11,6 +11,7 @@ pub struct CheckOptions {
     allow_empty_tests: bool,
     logging: Option<LoggingOptions>,
     clear_cache: bool,
+    fresh_graph: bool,
     include_test_sources: bool,
 }
 
@@ -22,6 +23,7 @@ impl CheckOptions {
             allow_empty_tests: false,
             logging: None,
             clear_cache: false,
+            fresh_graph: false,
             include_test_sources: false,
         }
     }
@@ -65,6 +67,21 @@ impl CheckOptions {
         self
     }
 
+    /// Returns whether this check extracts its graph without using the shared cache.
+    #[must_use]
+    pub const fn uses_fresh_graph(&self) -> bool {
+        self.fresh_graph
+    }
+
+    /// Reads current Rust sources for this check without reading or updating the shared graph.
+    ///
+    /// An explicitly requested global clear still applies before this check.
+    #[must_use]
+    pub const fn with_fresh_graph(mut self, fresh: bool) -> Self {
+        self.fresh_graph = fresh;
+        self
+    }
+
     /// Returns whether Cargo test, example, and benchmark targets participate in analysis.
     #[must_use]
     pub const fn includes_test_sources(&self) -> bool {
@@ -97,6 +114,7 @@ mod tests {
         assert!(!options.allows_empty_tests());
         assert!(options.logging().is_none());
         assert!(!options.clears_cache());
+        assert!(!options.uses_fresh_graph());
         assert!(!options.includes_test_sources());
     }
 
@@ -106,11 +124,13 @@ mod tests {
             .with_allow_empty_tests(true)
             .with_logging(LoggingOptions::new())
             .with_clear_cache(true)
+            .with_fresh_graph(true)
             .with_test_sources(true);
 
         assert!(options.allows_empty_tests());
         assert!(options.logging().is_some());
         assert!(options.clears_cache());
+        assert!(options.uses_fresh_graph());
         assert!(options.includes_test_sources());
     }
 
