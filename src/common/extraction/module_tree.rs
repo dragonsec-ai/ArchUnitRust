@@ -12,6 +12,7 @@ use syn::{
 use super::{
     CargoProject, ExtractionDiagnostic, ExtractionDiagnosticKind, ImportKind, SourceFile,
     SourceOptions,
+    cargo_project::workspace_identifier,
     dependency::{LogicalModule, RawReference},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
     reference_visitor::references_in_attributes,
@@ -35,8 +36,10 @@ pub(crate) fn extract_raw_dependencies(
         .map(|source| (source.path().to_path_buf(), source.identifier().to_owned()))
         .collect();
     let mut extractor = ModuleExtractor {
+        project,
         available,
         index: BTreeMap::new(),
+        excluded_modules: BTreeMap::new(),
         references: Vec::new(),
         diagnostics: Vec::new(),
         active_files: Vec::new(),
@@ -74,12 +77,16 @@ pub(crate) fn extract_raw_dependencies(
     }
 
     let ModuleExtractor {
-        index,
+        mut index,
+        excluded_modules,
         references,
         diagnostics,
         ignored_declarations,
         ..
     } = extractor;
+    for (module, source) in excluded_modules {
+        index.entry(module).or_insert(source);
+    }
     let references = references
         .into_iter()
         .map(|mut reference| {
@@ -100,16 +107,18 @@ pub(crate) fn extract_raw_dependencies(
     }
 }
 
-struct ModuleExtractor {
+struct ModuleExtractor<'a> {
+    project: &'a CargoProject,
     available: BTreeMap<PathBuf, String>,
     index: BTreeMap<LogicalModule, String>,
+    excluded_modules: BTreeMap<LogicalModule, String>,
     references: Vec<RawReference>,
     diagnostics: Vec<ExtractionDiagnostic>,
     active_files: Vec<PathBuf>,
     ignored_declarations: BTreeMap<String, IgnoredDeclarations>,
 }
 
-impl ModuleExtractor {
+impl ModuleExtractor<'_> {
     fn walk_source(
         &mut self,
         path: &Path,
@@ -337,14 +346,27 @@ impl ModuleExtractor {
                     Some(line),
                 );
             }
-            [] => self.diagnostics.push(ExtractionDiagnostic::new(
-                source,
-                Some(line),
-                ExtractionDiagnosticKind::MissingModule,
-                Some(name),
-                candidates.iter().map(|path| display_path(path)).collect(),
-                None,
-            )),
+            [] => {
+                if let Some(excluded) = candidates
+                    .iter()
+                    .find_map(|candidate| self.excluded_module_source(candidate))
+                {
+                    // Retain the module prefix without reading the excluded file. This keeps
+                    // qualified references from falling back to an included parent module.
+                    self.excluded_modules
+                        .entry(child_module)
+                        .or_insert(excluded);
+                } else {
+                    self.diagnostics.push(ExtractionDiagnostic::new(
+                        source,
+                        Some(line),
+                        ExtractionDiagnosticKind::MissingModule,
+                        Some(name),
+                        candidates.iter().map(|path| display_path(path)).collect(),
+                        None,
+                    ));
+                }
+            }
             _ => self.diagnostics.push(ExtractionDiagnostic::new(
                 source,
                 Some(line),
@@ -357,6 +379,13 @@ impl ModuleExtractor {
                 None,
             )),
         }
+    }
+
+    fn excluded_module_source(&self, path: &Path) -> Option<String> {
+        let identifier = workspace_identifier(self.project.root(), path)?;
+        (self.project.excludes_source(&identifier)
+            && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
+        .then_some(identifier)
     }
 
     fn collect_use(&mut self, item: &ItemUse, source: &str, module: &LogicalModule) {
