@@ -1,0 +1,76 @@
+name: Extraction canary
+
+on:
+  pull_request:
+    paths:
+      - 'src/common/**'
+      - 'src/files/**'
+      - 'src/checkable.rs'
+      - 'src/lib.rs'
+      - 'tests/public_extraction_canary.rs'
+      - 'tests/public_dependency_extraction.rs'
+      - 'tests/public_graph_extraction.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/extraction-canary.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extraction-canary-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RIPGREP_COMMIT: 4649aa9700619f94cf9c66876e9549d83420e16c
+
+jobs:
+  ripgrep:
+    name: Analyze pinned ripgrep source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: BurntSushi/ripgrep
+          ref: ${{ env.RIPGREP_COMMIT }}
+          path: target/ripgrep-canary
+          persist-credentials: false
+
+      - name: Stage pinned Rust source
+        shell: bash
+        run: |
+          test "$(git -C target/ripgrep-canary rev-parse HEAD)" = "$RIPGREP_COMMIT"
+          archive="$RUNNER_TEMP/ripgrep-canary.tar"
+          source="$RUNNER_TEMP/ripgrep-canary-source"
+          git -C target/ripgrep-canary archive --format=tar --output="$archive" \
+            "$RIPGREP_COMMIT" -- . ':(exclude).cargo' ':(exclude)HomebrewFormula'
+          mkdir "$source"
+          tar -xf "$archive" -C "$source"
+          printf 'ARCHUNIT_RIPGREP_ROOT=%s\n' "$source" >> "$GITHUB_ENV"
+
+      - name: Install stable Rust and fetch ArchUnitRust dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable fetch --locked
+
+      - name: Check dependency evidence and the native test verdict
+        shell: bash
+        run: |
+          {
+            printf 'Corpus BurntSushi/ripgrep %s\n' "$RIPGREP_COMMIT"
+            cargo +stable test --locked --offline --test public_extraction_canary -- --ignored --nocapture
+          } 2>&1 | tee "$RUNNER_TEMP/ripgrep-canary.log"
+
+      - name: Retain the canary results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ripgrep-extraction-canary-${{ github.run_id }}
+          path: ${{ runner.temp }}/ripgrep-canary.log
+          if-no-files-found: ignore
