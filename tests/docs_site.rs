@@ -199,7 +199,8 @@ fn pages_workflow_builds_the_guide_and_api_from_the_same_commit() {
     let workflow = fs::read_to_string(".github/workflows/pages.yml")
         .expect("Pages workflow should be readable");
     for required in [
-        "branches: [main]",
+        "workflow_call:",
+        "ref: ${{ inputs.release_revision || github.sha }}",
         "cargo +1.85.0 test --doc --all-features",
         "cargo +1.85.0 test --test docs_site",
         "cp -R target/doc/. docs/api/",

@@ -26,6 +26,9 @@ jobs:
     environment: release
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+      sha: ${{ steps.prepare.outputs.sha }}
     steps:
       - name: Check out the source commit and release history
         uses: actions/checkout@v7
@@ -105,3 +108,15 @@ jobs:
           if ! gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
             gh release create "v$RELEASE_VERSION" --target "$RELEASE_SHA" --title "archunit v$RELEASE_VERSION" --generate-notes
           fi
+
+  documentation:
+    name: Publish the verified release guide and API reference
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+    with:
+      release_revision: ${{ needs.publish.outputs.sha }}
+      release_version: ${{ needs.publish.outputs.version }}
