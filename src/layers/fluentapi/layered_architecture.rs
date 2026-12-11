@@ -252,17 +252,24 @@ impl Checkable for LayeredArchitecture {
             logger.log_progress(format!("project files={}", nodes.len()))?;
             let mut violations = Vec::new();
 
-            let policy_source_layers = self.policy_source_layers();
-            for &source_layer in &policy_source_layers {
+            let mut files_by_layer = self
+                .policy_source_layers()
+                .into_iter()
+                .map(|name| (name, Vec::new()))
+                .collect::<BTreeMap<_, _>>();
+            for node in &nodes {
+                if let Some(files) = find_layer(&node.label, &self.layer_definitions)
+                    .and_then(|layer| files_by_layer.get_mut(layer.name.as_str()))
+                {
+                    files.push(node);
+                }
+            }
+            for (&source_layer, selected) in &files_by_layer {
                 if let Some(definition) = self
                     .layer_definitions
                     .iter()
                     .find(|definition| definition.name == source_layer)
                 {
-                    let selected = nodes
-                        .iter()
-                        .filter(|node| definition.matches(&node.label))
-                        .collect::<Vec<_>>();
                     logger.log_progress(format!(
                         "layer {source_layer}; selected files={}",
                         selected.len()
@@ -270,7 +277,7 @@ impl Checkable for LayeredArchitecture {
                     logger.log_subjects(source_layer, selected.iter().map(|node| &node.label))?;
                     violations.extend(
                         gather_empty_test_violations(
-                            &selected,
+                            selected,
                             format!("layer '{source_layer}'"),
                             &definition.filters,
                             false,
@@ -297,7 +304,7 @@ impl Checkable for LayeredArchitecture {
 
             finish_dependency_check(&extraction, violations, |source| {
                 find_layer(source, &self.layer_definitions)
-                    .is_some_and(|layer| policy_source_layers.contains(layer.name.as_str()))
+                    .is_some_and(|layer| files_by_layer.contains_key(layer.name.as_str()))
             })
         })
     }
