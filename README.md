@@ -26,14 +26,14 @@ When a rule fails, the test output shows the files and references responsible.
 Add [`archunit`](https://crates.io/crates/archunit) as a development dependency. It requires Rust 1.85 or newer.
 
 ```console
-cargo add --dev archunit@0.0.7
+cargo add --dev archunit@0.0.8
 ```
 
 You can also add the dependency in `Cargo.toml`.
 
 ```toml
 [dev-dependencies]
-archunit = "0.0.7"
+archunit = "0.0.8"
 ```
 
 ### Add a test
