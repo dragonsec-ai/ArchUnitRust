@@ -1,0 +1,7 @@
+# Scanner control only. This package is never installed or run.
+version = 4
+
+[[package]]
+name = "time"
+version = "0.2.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
