@@ -1,0 +1,32 @@
+name: Rust tests on one host
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: GitHub runner for the complete test suite
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Complete Rust suite
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Run the complete test suite
+        run: cargo +stable test --workspace --all-features --locked

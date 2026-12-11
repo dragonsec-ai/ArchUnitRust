@@ -46,6 +46,30 @@ Tests must be deterministic and independent of execution order. Public failures 
 useful diagnostic, not merely that some error occurred. Never use `unwrap` or `panic!` in library
 code, and keep the crate free of unsafe code.
 
+## CI review
+
+Check `Rust CI gate` on the current pull-request run. The gate requires every job in this table
+to succeed and reports the result of each. The ordinary CI workflow uses read-only permissions
+and runs with the pull request's test merge commit when GitHub can create it.
+
+| Check | Evidence |
+| --- | --- |
+| Format, lint, document, and package | Formatting, all-target Clippy, rustdoc with warnings denied, package verification, and the standalone native test on passing and failing source. Download `packaged-consumer` for the archive identity and both test transcripts. |
+| Test on Ubuntu, Windows, and macOS | The full Cargo suite on each host. |
+| Dogfood the public architecture API | The library's own architecture rules. |
+| Build on Rust 1.85.0 | Every Cargo target and feature on the minimum supported compiler. |
+| Rust test coverage | The pinned LLVM run retains a JSON report, a readable summary, and the instrumented test log in `rust-coverage`. Establish the hosted baseline before choosing a percentage threshold. |
+| RustSec lockfile audit | `rustsec-audit` retains the advisory revision, the scanner control, and the project's scan. Vulnerabilities and yanked versions fail the job. |
+
+For a fork run awaiting approval, review the proposed workflow and scripts before selecting
+**Approve and run**. If the run tested an older base, update the pull-request branch from `main`
+and use the new pull-request run. Compare its revision with the current test merge commit before
+using the gate as review evidence. [Fork run approval](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) · [Required check troubleshooting](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+
+Prefer a dependency update for audit findings. Any proposed exception needs a maintainer-reviewed
+advisory ID, affected versions, rationale, remediation issue, owner, and expiry date. An exception
+must fail the audit at expiry. The scanner currently runs without exceptions.
+
 ## Pinned extraction canary
 
 The [extraction canary workflow](.github/workflows/extraction-canary.yml) checks ripgrep 14.1.1 at
