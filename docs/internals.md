@@ -104,8 +104,8 @@ crate without becoming shipped API. A separate site-integrity test checks front 
 order, local links and fragments, the expected chapter set, layout wiring, and deployment inputs.
 
 The Pages workflow builds these Markdown chapters with GitHub's Jekyll action and builds the
-generated rustdoc from the same commit. There is no JavaScript application, documentation package
-manager, or second hand-written API reference to drift.
+generated rustdoc from the same commit. The release workflow supplies the source revision of the
+verified crate so the published guide and API reference use the released version.
 
 Read the generated [Rust API reference]({{ site.api_reference_path | relative_url }}) for signatures
 and type-level contracts, or return to [the landing page](index.md).

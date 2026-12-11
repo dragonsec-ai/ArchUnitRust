@@ -29,9 +29,10 @@ only under `cfg(doctest)`. Add an integration test that fixes the expected chapt
 validates front matter, local page links and fragments, layout accessibility hooks, doctest hosts,
 and the inputs of the Pages workflow.
 
-Publish only `main`. The build runs even when Pages is disabled; deployment is skipped with a notice
-until the repository setting uses GitHub Actions as its Pages source. Guide and API artifacts are
-then uploaded and deployed together.
+Deploy from the release workflow on `main` after verification of the exact registry install and
+matching release tag. The guide and API artifact uses the verified release commit. The build runs
+even when Pages is disabled. A standalone Documentation dispatch produces a preview artifact, and
+a retry for an older release leaves the current production deployment in place.
 
 ## Consequences
 
