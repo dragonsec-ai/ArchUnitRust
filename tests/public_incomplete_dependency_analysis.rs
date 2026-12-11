@@ -59,6 +59,52 @@ fn blocking_diagnostics(error: &ArchUnitError) -> &[ExtractionDiagnostic] {
 }
 
 #[test]
+fn selected_paths_block_on_an_unparsed_intermediate_module() {
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/incomplete_module_path");
+    let rule = |source, target| {
+        project_files_in(&root)
+            .in_file(source)
+            .should_not()
+            .depend_on_files()
+            .in_path(target)
+    };
+    let hidden = "src/broken/hidden.rs";
+    let project = locate_project_from(&ProjectLocator::from_path(&root)).expect("fixture metadata");
+    let extraction = extract_graph(&project, SourceOptions::default()).expect("partial graph");
+    let original = extraction
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.source() == "src/broken.rs"
+                && diagnostic.kind() == ExtractionDiagnosticKind::ParseFile
+        })
+        .expect("the partial graph should retain the original parse failure");
+
+    for selected in ["src/selected.rs", "src/through_alias.rs"] {
+        let error = rule(selected, hidden)
+            .check()
+            .expect_err("a selected path crossing the unparsed module cannot verify a pass");
+        assert_eq!(blocking_diagnostics(&error), std::slice::from_ref(original));
+    }
+
+    assert_passes!(rule("src/unrelated.rs", hidden));
+    assert_passes!(rule("src/direct_import.rs", hidden));
+
+    let violations = rule("src/selected.rs", "src/known.rs")
+        .check()
+        .expect("an observed dependency should keep its typed violation");
+    let [violation] = violations.as_slice() else {
+        panic!("expected one observed dependency, got {violations:?}");
+    };
+    let dependency = &violation
+        .as_file_dependency()
+        .expect("file violation")
+        .dependency;
+    assert_eq!(dependency.target_label, "src/known.rs");
+}
+
+#[test]
 fn selected_structural_failures_retain_the_original_diagnostics() {
     let cases = [
         (

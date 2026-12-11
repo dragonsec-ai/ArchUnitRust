@@ -69,9 +69,14 @@ path, diagnostic kind, and line when available. An observed violation remains a 
 when the graph is incomplete. An empty selection still follows the empty-selection policy.
 
 The rule checks the source side of its policy. For ambiguous module discovery, a selected candidate
-file can also make the verdict incomplete. Diagnostics outside that scope and unknown or ambiguous
-qualified references remain visible in graph extraction and debug logs. Reference resolution is
-syntax-based and unresolved names can occur in otherwise valid Rust.
+file can also make the verdict incomplete. A qualified reference from selected source can make the
+verdict incomplete when its path continues past a module in the same Cargo target that could not be
+read or parsed. The error reports the original module diagnostic. A reference that ends at the
+known module and an unrelated read or parse failure outside the selected source scope leave the
+verdict unchanged.
+
+Unknown and ambiguous qualified references remain visible in graph extraction and debug logs.
+Reference resolution is syntax-based and unresolved names can occur in otherwise valid Rust.
 
 To inspect blocking diagnostics in code, get the error's source through
 `std::error::Error::source` and downcast it to `IncompleteDependencyAnalysis`. Use the graph

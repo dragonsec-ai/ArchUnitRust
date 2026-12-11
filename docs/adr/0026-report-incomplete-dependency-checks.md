@@ -17,6 +17,11 @@ identify blocking diagnostics. File read and parse failures, missing or ambiguou
 cycles, and invalid path attributes can block a pass. Ambiguous module candidates count as affected
 source files in addition to the file where the ambiguity was detected.
 
+A selected qualified reference can also be affected by a read or parse failure outside the source
+scope. When the longest matching module prefix is an unread or unparsed module in the same Cargo
+target and path segments remain, report that module's original diagnostic. Keep the known prefix
+available in the partial graph. See [#117](https://github.com/dragonsec-ai/ArchUnitRust/issues/117).
+
 Return a technical error with typed diagnostics when a blocking diagnostic applies. Keep observed
 violations and empty-selection behavior. The syntax extractor may encounter unresolved or ambiguous
 references during normal analysis, so those diagnostics remain advisory.

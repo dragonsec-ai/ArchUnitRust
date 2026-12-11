@@ -20,27 +20,41 @@ pub fn extract_dependencies(
     options: SourceOptions,
 ) -> Result<DependencyExtraction, ArchUnitError> {
     let sources = enumerate_source_files(project, options)?;
-    Ok(extract_dependencies_from_sources(
-        project, options, &sources,
-    ))
+    Ok(extract_dependencies_from_sources(project, options, &sources).0)
 }
 
 pub(crate) fn extract_dependencies_from_sources(
     project: &CargoProject,
     options: SourceOptions,
     sources: &[SourceFile],
-) -> DependencyExtraction {
+) -> (DependencyExtraction, BlockingDiagnosticsBySource) {
     let raw = extract_raw_dependencies(project, options, sources);
     let cargo_aliases = collect_cargo_aliases(&raw.references, project);
     let aliases = collect_aliases(&raw.references, &raw.index, cargo_aliases);
     let mut diagnostics = raw.diagnostics;
     let mut references = Vec::new();
+    let mut path_blockers = BlockingDiagnosticsBySource::new();
 
     for reference in &raw.references {
         if reference.ignored {
             continue;
         }
-        let candidates = classification_candidates(reference, &raw.index, &aliases, project);
+        let candidates =
+            classification_candidates(reference, &raw.index, &aliases, project, |resolution| {
+                if raw.unparsed_modules.is_empty() {
+                    return;
+                }
+                let module = LogicalModule {
+                    segments: resolution.module_segments.clone(),
+                    ..reference.module.clone()
+                };
+                if let Some(diagnostic) = raw.unparsed_modules.get(&module) {
+                    path_blockers
+                        .entry(reference.source.clone())
+                        .or_default()
+                        .insert(diagnostic.clone());
+                }
+            });
         let target = match candidates.len() {
             0 => {
                 if reference.kind != ImportKind::Mod {
@@ -85,9 +99,13 @@ pub(crate) fn extract_dependencies_from_sources(
         ));
     }
 
-    DependencyExtraction::new(references, diagnostics)
+    (
+        DependencyExtraction::new(references, diagnostics),
+        path_blockers,
+    )
 }
 
+pub(crate) type BlockingDiagnosticsBySource = BTreeMap<String, BTreeSet<ExtractionDiagnostic>>;
 type AliasKey = (LogicalModule, String);
 type AliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<DependencyTarget>>;
@@ -101,15 +119,10 @@ enum AliasTarget {
 impl AliasTarget {
     fn follow(&self, reference: &RawReference, index: &BTreeMap<LogicalModule, String>) -> Self {
         match self {
-            Self::Internal(target) => Self::Internal(resolve_from_alias(reference, target, index)),
+            Self::Internal(target) => {
+                Self::Internal(resolve_from_alias(reference, target, index).0)
+            }
             Self::Cargo(target) => Self::Cargo(target.clone()),
-        }
-    }
-
-    fn into_target(self) -> DependencyTarget {
-        match self {
-            Self::Internal(target) => DependencyTarget::Internal(target.source),
-            Self::Cargo(target) => target,
         }
     }
 }
@@ -139,25 +152,20 @@ fn classification_candidates(
     index: &BTreeMap<LogicalModule, String>,
     aliases: &AliasMap,
     project: &CargoProject,
+    mut observe_unresolved_tail: impl FnMut(&InternalResolution),
 ) -> BTreeSet<DependencyTarget> {
-    let alias_candidates = classified_alias_candidates(reference, index, aliases);
+    let alias_candidates =
+        classified_alias_candidates(reference, index, aliases, &mut observe_unresolved_tail);
     if !alias_candidates.is_empty() {
         return alias_candidates;
     }
 
     let mut candidates = BTreeSet::new();
-    match resolve_direct(reference, index) {
-        ResolutionOutcome::Found(resolution) => {
-            candidates.insert(DependencyTarget::Internal(resolution.source));
+    for (resolution, has_unresolved_tail) in direct_internal_matches(reference, index) {
+        if has_unresolved_tail {
+            observe_unresolved_tail(&resolution);
         }
-        ResolutionOutcome::Ambiguous(resolutions) => {
-            candidates.extend(
-                resolutions
-                    .into_iter()
-                    .map(|resolution| DependencyTarget::Internal(resolution.source)),
-            );
-        }
-        ResolutionOutcome::Unresolved => {}
+        candidates.insert(DependencyTarget::Internal(resolution.source));
     }
     candidates.extend(direct_cargo_targets(reference, project));
 
@@ -168,12 +176,23 @@ fn classified_alias_candidates(
     reference: &RawReference,
     index: &BTreeMap<LogicalModule, String>,
     aliases: &AliasMap,
+    mut observe_unresolved_tail: impl FnMut(&InternalResolution),
 ) -> BTreeSet<DependencyTarget> {
     referenced_alias(reference)
         .and_then(|key| aliases.get(&key))
         .into_iter()
         .flatten()
-        .map(|target| target.follow(reference, index).into_target())
+        .map(|target| match target {
+            AliasTarget::Internal(target) => {
+                let (resolution, has_unresolved_tail) =
+                    resolve_from_alias(reference, target, index);
+                if has_unresolved_tail {
+                    observe_unresolved_tail(&resolution);
+                }
+                DependencyTarget::Internal(resolution.source)
+            }
+            AliasTarget::Cargo(target) => target.clone(),
+        })
         .collect()
 }
 
@@ -226,11 +245,12 @@ fn collect_aliases(
             continue;
         };
         let binding = (reference.module.clone(), binding.clone());
-        match resolve_direct(reference, index) {
-            ResolutionOutcome::Found(target) => {
+        let mut matches = direct_internal_matches(reference, index).into_keys();
+        match (matches.next(), matches.next()) {
+            (Some(target), None) => {
                 pending.push_back((binding, AliasTarget::Internal(target)));
             }
-            ResolutionOutcome::Unresolved if is_import => {
+            (None, _) if is_import => {
                 if let Some(prefix) = referenced_alias(reference) {
                     dependent_imports
                         .entry(prefix)
@@ -288,43 +308,49 @@ fn resolve_reference(
         return outcome_from_candidates(candidates.collect());
     }
 
-    resolve_direct(reference, index)
+    outcome_from_candidates(
+        direct_internal_matches(reference, index)
+            .into_keys()
+            .collect(),
+    )
 }
 
-fn resolve_direct(
+fn direct_internal_matches(
     reference: &RawReference,
     index: &BTreeMap<LogicalModule, String>,
-) -> ResolutionOutcome {
+) -> BTreeMap<InternalResolution, bool> {
     if reference.leading_colon || reference.segments.is_empty() {
-        return ResolutionOutcome::Unresolved;
+        return BTreeMap::new();
     }
 
-    let mut candidates = BTreeSet::new();
+    let mut candidates = BTreeMap::new();
+    let mut add = |matched| {
+        if let Some((resolution, has_unresolved_tail)) = matched {
+            *candidates.entry(resolution).or_default() |= has_unresolved_tail;
+        }
+    };
     match reference.segments[0].as_str() {
         "crate" => {
-            if let Some(found) =
-                longest_prefix(index, &reference.module, &reference.segments[1..], 0)
-            {
-                candidates.insert(found);
-            }
+            add(longest_prefix(
+                index,
+                &reference.module,
+                &reference.segments[1..],
+                0,
+            ));
         }
         // Unlike a `self::` path, `extern crate self` names this target's crate root.
         "self" if reference.kind == ImportKind::ExternCrate => {
-            if let Some(found) = longest_prefix(index, &reference.module, &[], 0) {
-                candidates.insert(found);
-            }
+            add(longest_prefix(index, &reference.module, &[], 0));
         }
         "self" => {
             let mut path = reference.module.segments.clone();
             path.extend_from_slice(&reference.segments[1..]);
-            if let Some(found) = longest_prefix(
+            add(longest_prefix(
                 index,
                 &reference.module,
                 &path,
                 reference.module.segments.len(),
-            ) {
-                candidates.insert(found);
-            }
+            ));
         }
         "super" => {
             let super_count = reference
@@ -336,42 +362,41 @@ fn resolve_direct(
                 let base_len = reference.module.segments.len() - super_count;
                 let mut path = reference.module.segments[..base_len].to_vec();
                 path.extend_from_slice(&reference.segments[super_count..]);
-                if let Some(found) = longest_prefix(index, &reference.module, &path, base_len) {
-                    candidates.insert(found);
-                }
+                add(longest_prefix(index, &reference.module, &path, base_len));
             }
         }
         _ => {
-            if let Some(found) = longest_prefix(index, &reference.module, &reference.segments, 1) {
-                candidates.insert(found);
-            }
+            add(longest_prefix(
+                index,
+                &reference.module,
+                &reference.segments,
+                1,
+            ));
             if !reference.module.segments.is_empty() {
                 let mut local = reference.module.segments.clone();
                 local.extend_from_slice(&reference.segments);
-                if let Some(found) = longest_prefix(
+                add(longest_prefix(
                     index,
                     &reference.module,
                     &local,
                     reference.module.segments.len() + 1,
-                ) {
-                    candidates.insert(found);
-                }
+                ));
             }
         }
     }
 
-    outcome_from_candidates(candidates)
+    candidates
 }
 
 fn resolve_from_alias(
     reference: &RawReference,
     alias: &InternalResolution,
     index: &BTreeMap<LogicalModule, String>,
-) -> InternalResolution {
+) -> (InternalResolution, bool) {
     let mut path = alias.module_segments.clone();
     path.extend(reference.segments.iter().skip(1).cloned());
     longest_prefix(index, &reference.module, &path, alias.module_segments.len())
-        .unwrap_or_else(|| alias.clone())
+        .unwrap_or_else(|| (alias.clone(), path.len() > alias.module_segments.len()))
 }
 
 fn longest_prefix(
@@ -379,7 +404,7 @@ fn longest_prefix(
     context: &LogicalModule,
     path: &[String],
     minimum_length: usize,
-) -> Option<InternalResolution> {
+) -> Option<(InternalResolution, bool)> {
     for length in (minimum_length..=path.len()).rev() {
         let segments = path[..length].to_vec();
         let key = LogicalModule {
@@ -389,10 +414,13 @@ fn longest_prefix(
             segments: segments.clone(),
         };
         if let Some(source) = index.get(&key) {
-            return Some(InternalResolution {
-                source: source.clone(),
-                module_segments: segments,
-            });
+            return Some((
+                InternalResolution {
+                    source: source.clone(),
+                    module_segments: segments,
+                },
+                length < path.len(),
+            ));
         }
     }
     None
@@ -404,6 +432,7 @@ fn starts_with_explicit_root(segments: &[String]) -> bool {
         .is_some_and(|segment| matches!(segment.as_str(), "crate" | "self" | "super"))
 }
 
+#[cfg(test)]
 fn outcome_from_candidates(candidates: BTreeSet<InternalResolution>) -> ResolutionOutcome {
     match candidates.len() {
         0 => ResolutionOutcome::Unresolved,
@@ -415,6 +444,7 @@ fn outcome_from_candidates(candidates: BTreeSet<InternalResolution>) -> Resoluti
     }
 }
 
+#[cfg(test)]
 enum ResolutionOutcome {
     Found(InternalResolution),
     Ambiguous(Vec<InternalResolution>),
@@ -759,6 +789,7 @@ mod tests {
             &reference(current, &["facade", "Model"]),
             &index,
             &aliases,
+            |_| {},
         );
 
         assert_eq!(
