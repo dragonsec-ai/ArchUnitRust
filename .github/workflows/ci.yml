@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust with quality components
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
@@ -45,22 +47,43 @@ jobs:
       - name: Verify the publishable crate archive
         run: cargo +stable package --locked
 
-  test:
-    name: Test on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
+      - name: Exercise the packaged crate in a standalone consumer
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          python3 .github/scripts/verify_packaged_consumer.py \
+            --fixture tests/fixtures/registry_consumer \
+            --archive "target/package/archunit-$version.crate" \
+            --revision "$GITHUB_SHA" \
+            --evidence "$RUNNER_TEMP/packaged-consumer"
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Retain packaged consumer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: packaged-consumer
+          path: ${{ runner.temp }}/packaged-consumer
+          if-no-files-found: warn
+          retention-days: 14
 
-      - name: Run the complete test suite
-        run: cargo +stable test --workspace --all-features --locked
+  test_linux:
+    name: Test on ubuntu-latest
+    uses: ./.github/workflows/test-host.yml
+    with:
+      os: ubuntu-latest
+
+  test_windows:
+    name: Test on windows-latest
+    uses: ./.github/workflows/test-host.yml
+    with:
+      os: windows-latest
+
+  test_macos:
+    name: Test on macos-latest
+    uses: ./.github/workflows/test-host.yml
+    with:
+      os: macos-latest
 
   architecture:
     name: Dogfood the public architecture API
@@ -68,6 +91,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
@@ -81,9 +106,143 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install the minimum supported Rust toolchain
         run: rustup toolchain install 1.85.0 --profile minimal --no-self-update
 
       - name: Check every target and feature on the MSRV
         run: cargo +1.85.0 check --workspace --all-targets --all-features --locked
+
+  coverage:
+    name: Rust test coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COVERAGE_RUST: 1.100.1
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust coverage tools
+        run: |
+          rustup toolchain install "$COVERAGE_RUST" --profile minimal --component llvm-tools-preview --no-self-update
+          archive="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" \
+            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482 "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" cargo-llvm-cov
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Run instrumented Rust tests and retain coverage evidence
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/rust-coverage"
+          mkdir -p "$evidence"
+          cargo +"$COVERAGE_RUST" llvm-cov --workspace --all-features --locked --no-report 2>&1 | tee "$evidence/tests.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$evidence/tests.log"
+          cargo +"$COVERAGE_RUST" llvm-cov report --json --output-path "$evidence/coverage.json"
+          cargo +"$COVERAGE_RUST" llvm-cov report --summary-only | tee "$evidence/summary.txt"
+          python3 - "$evidence/coverage.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["data"]
+          if not any(unit["totals"]["lines"]["covered"] > 0 for unit in data):
+              raise SystemExit("The coverage report contains no executed lines.")
+          PY
+          {
+            printf '### Rust coverage\n\n    '
+            grep '^TOTAL' "$evidence/summary.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/rust-coverage
+          if-no-files-found: warn
+          retention-days: 14
+
+  audit:
+    name: RustSec lockfile audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Scan the locked dependencies and a known-finding control
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/rustsec-audit"
+          mkdir -p "$evidence"
+          archive="$RUNNER_TEMP/cargo-audit.tgz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" \
+            https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          printf '%s  %s\n' b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 \
+            cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit
+          scanner="$RUNNER_TEMP/cargo-audit"
+          db="$RUNNER_TEMP/rustsec-advisory-db"
+          git clone --depth 1 https://github.com/RustSec/advisory-db.git "$db"
+          git -C "$db" rev-parse HEAD | tee "$evidence/advisory-revision.txt"
+
+          control_status=0
+          "$scanner" audit --no-fetch --no-yanked --db "$db" --json \
+            --file .github/scripts/test-data/rustsec-known-finding.lock > "$evidence/control.json" || control_status=$?
+          test "$control_status" -eq 1
+          python3 - "$evidence/control.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          findings = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["vulnerabilities"]["list"]
+          if not any(entry["advisory"]["id"] == "RUSTSEC-2020-0071" for entry in findings):
+              raise SystemExit("The RustSec control advisory was not reported.")
+          PY
+          "$scanner" audit --no-fetch --deny yanked --db "$db" --json \
+            --file Cargo.lock | tee "$evidence/locked.json"
+
+      - name: Upload audit evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustsec-audit
+          path: ${{ runner.temp }}/rustsec-audit
+          if-no-files-found: warn
+          retention-days: 14
+
+  required:
+    name: Rust CI gate
+    if: always()
+    needs: [quality, test_linux, test_windows, test_macos, architecture, msrv, coverage, audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require each job to succeed
+        env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          results = json.loads(os.environ["CI_RESULTS"])
+          if not results:
+              raise SystemExit("Required job results are missing.")
+          failed = []
+          for job, status in sorted(results.items()):
+              result = status.get("result")
+              print(f"{job}: {result}")
+              if result != "success":
+                  failed.append(job)
+          if failed:
+              raise SystemExit(f"Required jobs unsuccessful: {', '.join(failed)}")
+          PY
