@@ -6,8 +6,8 @@ use std::{
 
 use cargo_metadata::{DependencyKind, Metadata, TargetKind};
 
-use super::{SourceFile, SourceOptions};
-use crate::common::TechnicalError;
+use super::{SourceFile, SourceOptions, source_exclusions::SourceExclusions};
+use crate::common::{ArchUnitError, TechnicalError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum CargoDependencyScope {
@@ -223,7 +223,7 @@ impl CargoTarget {
     }
 }
 
-/// Cargo's authoritative description of the selected workspace.
+/// Cargo's authoritative description of the selected workspace and its source exclusions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub struct CargoProject {
@@ -233,11 +233,13 @@ pub struct CargoProject {
     member_roots: Vec<PathBuf>,
     targets: Vec<CargoTarget>,
     dependencies: BTreeMap<String, Vec<CargoDependency>>,
+    source_exclusions: SourceExclusions,
 }
 
 impl CargoProject {
-    pub(crate) fn from_metadata(metadata: Metadata) -> Result<Self, TechnicalError> {
+    pub(crate) fn from_metadata(metadata: Metadata) -> Result<Self, ArchUnitError> {
         let root = PathBuf::from(metadata.workspace_root.as_std_path());
+        let source_exclusions = SourceExclusions::load(&root)?;
         let manifest_path = root.join("Cargo.toml");
         let target_directory = PathBuf::from(metadata.target_directory.as_std_path());
         let mut member_roots = BTreeSet::new();
@@ -251,7 +253,8 @@ impl CargoProject {
                 return Err(TechnicalError::new(format!(
                     "Cargo returned a manifest without a parent: {}",
                     package_manifest.display()
-                )));
+                ))
+                .into());
             };
             let package_root = package_root.to_path_buf();
             member_roots.insert(package_root.clone());
@@ -349,6 +352,7 @@ impl CargoProject {
             member_roots: member_roots.into_iter().collect(),
             targets,
             dependencies,
+            source_exclusions,
         })
     }
 
@@ -381,11 +385,21 @@ impl CargoProject {
         &self.targets
     }
 
-    /// Returns target roots selected by the source analysis options.
+    /// Returns target roots selected by the source analysis options and workspace exclusions.
     pub fn source_targets(&self, options: SourceOptions) -> impl Iterator<Item = &CargoTarget> {
-        self.targets
-            .iter()
-            .filter(move |target| options.includes_dev_targets() || !target.is_dev_only())
+        self.targets.iter().filter(move |target| {
+            (options.includes_dev_targets() || !target.is_dev_only())
+                && !self.excludes_source(target.source().identifier())
+        })
+    }
+
+    pub(super) fn excludes_source(&self, identifier: &str) -> bool {
+        self.source_exclusions.excludes_file(identifier)
+    }
+
+    pub(super) fn excludes_source_directory(&self, path: &Path) -> bool {
+        workspace_identifier(self.root(), path)
+            .is_some_and(|identifier| self.source_exclusions.excludes_directory(&identifier))
     }
 
     pub(crate) fn dependency_targets(
@@ -474,6 +488,7 @@ mod tests {
                 target(CargoTargetKind::Test, "tests/architecture.rs"),
             ],
             dependencies: BTreeMap::new(),
+            source_exclusions: Default::default(),
         };
 
         assert_eq!(project.source_targets(SourceOptions::new()).count(), 1);

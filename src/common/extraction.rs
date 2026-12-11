@@ -14,6 +14,7 @@ mod locate_project;
 mod module_tree;
 mod project_locator;
 mod reference_visitor;
+mod source_exclusions;
 mod source_file;
 mod source_options;
 mod use_tree;
