@@ -80,6 +80,12 @@ fn selected_paths_block_on_an_unparsed_intermediate_module() {
                 && diagnostic.kind() == ExtractionDiagnosticKind::ParseFile
         })
         .expect("the partial graph should retain the original parse failure");
+    assert!(
+        extraction
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.source() != "src/excluded.rs")
+    );
 
     for selected in ["src/selected.rs", "src/through_alias.rs"] {
         let error = rule(selected, hidden)
@@ -89,6 +95,7 @@ fn selected_paths_block_on_an_unparsed_intermediate_module() {
     }
 
     assert_passes!(rule("src/unrelated.rs", hidden));
+    assert_passes!(rule("src/unrelated.rs", "src/excluded.rs"));
     assert_passes!(rule("src/direct_import.rs", hidden));
 
     let violations = rule("src/selected.rs", "src/known.rs")
