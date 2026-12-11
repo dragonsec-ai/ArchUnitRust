@@ -72,6 +72,7 @@ Three details matter before the second rule:
 - [Dependency-graph reports](graph.md) renders the analyzed graph in six formats.
 - [Running a rule](running.md) covers options, logging, ignored imports, results, and failures.
 - [How it works](internals.md) describes the source-to-report pipeline and repository boundaries.
+- [Compatibility](compatibility.md) defines the 1.x API, defaults, and report formats.
 
 The generated [Rust API reference]({{ site.api_reference_path | relative_url }}) sits beside this
 guide. The source code and its public doc comments remain the authority when a guide explanation

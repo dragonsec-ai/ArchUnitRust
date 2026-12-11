@@ -2,7 +2,9 @@
 name = "archunit-registry-consumer"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.85"
 publish = false
 
 [dev-dependencies]
 archunit = "=0.0.8"
+serde_json = "1"

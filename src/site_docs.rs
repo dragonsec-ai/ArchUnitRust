@@ -35,3 +35,6 @@ struct RunningPage;
 
 #[doc = include_str!("../docs/internals.md")]
 struct InternalsPage;
+
+#[doc = include_str!("../docs/compatibility.md")]
+struct CompatibilityPage;
