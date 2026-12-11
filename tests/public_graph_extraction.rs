@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use archunit::{
-    Edge, ExtractionDiagnosticKind, ImportKind, ProjectLocator, SourceOptions,
+    Checkable, Edge, ExtractionDiagnosticKind, ImportKind, ProjectLocator, SourceOptions,
     enumerate_source_files, extract_dependencies, extract_graph, locate_project_from,
+    project_files_in,
 };
 
 fn fixture_project() -> archunit::CargoProject {
@@ -210,4 +211,54 @@ fn nested_self_crate_alias_resolves_source_references_and_graph_edges() {
         assert!(!edge.external);
         assert_eq!(edge.import_kinds.iter().collect::<Vec<_>>(), kinds);
     }
+}
+
+#[test]
+fn ignored_chained_imports_still_resolve_the_forbidden_qualified_reference() {
+    let project = self_crate_alias_project();
+    let source = "src/chained_consumer.rs";
+    let target = "src/api.rs";
+    let rule = project_files_in(project.root())
+        .in_file(source)
+        .should_not()
+        .depend_on_files()
+        .in_path(target);
+
+    let violations = rule
+        .check()
+        .expect("the chained alias fixture is valid Rust");
+    let [violation] = violations.as_slice() else {
+        panic!("expected one forbidden dependency through the chained alias, got {violations:?}");
+    };
+    let dependency = &violation
+        .as_file_dependency()
+        .expect("the local alias resolves to a file dependency")
+        .dependency;
+    assert_eq!(dependency.source_label, source);
+    assert_eq!(dependency.target_label, target);
+    let [edge] = dependency.cumulated_edges.as_slice() else {
+        panic!(
+            "expected one file edge, got {:?}",
+            dependency.cumulated_edges
+        );
+    };
+    assert_eq!(
+        edge.import_kinds.iter().collect::<Vec<_>>(),
+        [ImportKind::PathReference]
+    );
+
+    let extraction = extract_dependencies(&project, SourceOptions::default())
+        .expect("the raw evidence should be available");
+    assert!(extraction.references().iter().any(|reference| {
+        reference.source() == source
+            && reference.referenced_path() == "routed_api::Model"
+            && reference.kind() == ImportKind::PathReference
+            && reference.line() == 8
+            && reference.internal_target() == Some(target)
+    }));
+    assert!(
+        !extraction.references().iter().any(|reference| {
+            reference.source() == source && reference.kind() == ImportKind::Use
+        })
+    );
 }

@@ -150,8 +150,9 @@ use crate::adapters::{legacy, current}; // archunit: ignore crate::adapters::leg
 ```
 
 An optional scope matches the written Rust path exactly or by `::` prefix. Ignored imports still
-establish aliases for resolving later qualified paths, and the directive does not suppress a
-separate expression or type path.
+establish aliases for resolving later qualified paths. An ignored `use local_crate::api as facade`
+retains its binding when `local_crate` is declared with `extern crate self as local_crate`. A later
+`facade::Model` expression or type path can still produce dependency evidence.
 
 ## When a rule selects nothing
 

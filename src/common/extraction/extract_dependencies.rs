@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
     CargoProject, DependencyExtraction, DependencyReference, DependencyTarget,
@@ -31,8 +31,8 @@ pub(crate) fn extract_dependencies_from_sources(
     sources: &[SourceFile],
 ) -> DependencyExtraction {
     let raw = extract_raw_dependencies(project, options, sources);
-    let internal_aliases = collect_internal_aliases(&raw.references, &raw.index);
     let cargo_aliases = collect_cargo_aliases(&raw.references, project);
+    let aliases = collect_aliases(&raw.references, &raw.index, cargo_aliases);
     let mut diagnostics = raw.diagnostics;
     let mut references = Vec::new();
 
@@ -40,13 +40,7 @@ pub(crate) fn extract_dependencies_from_sources(
         if reference.ignored {
             continue;
         }
-        let candidates = classification_candidates(
-            reference,
-            &raw.index,
-            &internal_aliases,
-            &cargo_aliases,
-            project,
-        );
+        let candidates = classification_candidates(reference, &raw.index, &aliases, project);
         let target = match candidates.len() {
             0 => {
                 if reference.kind != ImportKind::Mod {
@@ -95,8 +89,30 @@ pub(crate) fn extract_dependencies_from_sources(
 }
 
 type AliasKey = (LogicalModule, String);
-type AliasMap = BTreeMap<AliasKey, BTreeSet<InternalResolution>>;
+type AliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<DependencyTarget>>;
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum AliasTarget {
+    Internal(InternalResolution),
+    Cargo(DependencyTarget),
+}
+
+impl AliasTarget {
+    fn follow(&self, reference: &RawReference, index: &BTreeMap<LogicalModule, String>) -> Self {
+        match self {
+            Self::Internal(target) => Self::Internal(resolve_from_alias(reference, target, index)),
+            Self::Cargo(target) => Self::Cargo(target.clone()),
+        }
+    }
+
+    fn into_target(self) -> DependencyTarget {
+        match self {
+            Self::Internal(target) => DependencyTarget::Internal(target.source),
+            Self::Cargo(target) => target,
+        }
+    }
+}
 
 fn collect_cargo_aliases(references: &[RawReference], project: &CargoProject) -> CargoAliasMap {
     let mut aliases = CargoAliasMap::new();
@@ -121,12 +137,10 @@ fn collect_cargo_aliases(references: &[RawReference], project: &CargoProject) ->
 fn classification_candidates(
     reference: &RawReference,
     index: &BTreeMap<LogicalModule, String>,
-    internal_aliases: &AliasMap,
-    cargo_aliases: &CargoAliasMap,
+    aliases: &AliasMap,
     project: &CargoProject,
 ) -> BTreeSet<DependencyTarget> {
-    let alias_candidates =
-        classified_alias_candidates(reference, index, internal_aliases, cargo_aliases);
+    let alias_candidates = classified_alias_candidates(reference, index, aliases);
     if !alias_candidates.is_empty() {
         return alias_candidates;
     }
@@ -153,28 +167,14 @@ fn classification_candidates(
 fn classified_alias_candidates(
     reference: &RawReference,
     index: &BTreeMap<LogicalModule, String>,
-    internal_aliases: &AliasMap,
-    cargo_aliases: &CargoAliasMap,
+    aliases: &AliasMap,
 ) -> BTreeSet<DependencyTarget> {
-    let mut candidates = BTreeSet::new();
-    if !reference.leading_colon && !starts_with_explicit_root(&reference.segments) {
-        if let Some(binding) = reference.segments.first() {
-            if let Some(resolutions) =
-                internal_aliases.get(&(reference.module.clone(), binding.clone()))
-            {
-                candidates.extend(resolutions.iter().map(|resolution| {
-                    DependencyTarget::Internal(
-                        resolve_from_alias(reference, resolution, index).source,
-                    )
-                }));
-            }
-            if let Some(targets) = cargo_aliases.get(&(reference.module.clone(), binding.clone())) {
-                candidates.extend(targets.iter().cloned());
-            }
-        }
-    }
-
-    candidates
+    referenced_alias(reference)
+        .and_then(|key| aliases.get(&key))
+        .into_iter()
+        .flatten()
+        .map(|target| target.follow(reference, index).into_target())
+        .collect()
 }
 
 fn direct_cargo_targets(
@@ -202,33 +202,73 @@ fn direct_cargo_targets(
         .collect()
 }
 
-fn collect_internal_aliases(
+fn collect_aliases(
     references: &[RawReference],
     index: &BTreeMap<LogicalModule, String>,
+    cargo_aliases: CargoAliasMap,
 ) -> AliasMap {
-    let mut aliases = AliasMap::new();
+    let mut pending = VecDeque::new();
+    for (binding, targets) in cargo_aliases {
+        for target in targets {
+            pending.push_back((binding.clone(), AliasTarget::Cargo(target)));
+        }
+    }
+
+    let mut dependent_imports = BTreeMap::<_, Vec<_>>::new();
     for reference in references {
         let self_crate_alias =
             reference.kind == ImportKind::ExternCrate && reference.segments == ["self"];
-        if !self_crate_alias
-            && !matches!(
-                reference.kind,
-                ImportKind::Use | ImportKind::PubUse | ImportKind::Mod
-            )
-        {
+        let is_import = matches!(reference.kind, ImportKind::Use | ImportKind::PubUse);
+        if !self_crate_alias && !is_import && reference.kind != ImportKind::Mod {
             continue;
         }
         let Some(binding) = &reference.binding else {
             continue;
         };
-        if let ResolutionOutcome::Found(resolution) = resolve_direct(reference, index) {
-            aliases
-                .entry((reference.module.clone(), binding.clone()))
-                .or_default()
-                .insert(resolution);
+        let binding = (reference.module.clone(), binding.clone());
+        match resolve_direct(reference, index) {
+            ResolutionOutcome::Found(target) => {
+                pending.push_back((binding, AliasTarget::Internal(target)));
+            }
+            ResolutionOutcome::Unresolved if is_import => {
+                if let Some(prefix) = referenced_alias(reference) {
+                    dependent_imports
+                        .entry(prefix)
+                        .or_default()
+                        .push((reference, binding));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut aliases = AliasMap::new();
+    while let Some((binding, target)) = pending.pop_front() {
+        // Propagate each binding and target pair once, including through cyclic imports.
+        if !aliases
+            .entry(binding.clone())
+            .or_default()
+            .insert(target.clone())
+        {
+            continue;
+        }
+        if let Some(imports) = dependent_imports.get(&binding) {
+            for (reference, dependent) in imports {
+                pending.push_back((dependent.clone(), target.follow(reference, index)));
+            }
         }
     }
     aliases
+}
+
+fn referenced_alias(reference: &RawReference) -> Option<AliasKey> {
+    if reference.leading_colon || starts_with_explicit_root(&reference.segments) {
+        return None;
+    }
+    reference
+        .segments
+        .first()
+        .map(|name| (reference.module.clone(), name.clone()))
 }
 
 #[cfg(test)]
@@ -237,16 +277,15 @@ fn resolve_reference(
     index: &BTreeMap<LogicalModule, String>,
     aliases: &AliasMap,
 ) -> ResolutionOutcome {
-    if !reference.leading_colon && !starts_with_explicit_root(&reference.segments) {
-        if let Some(binding) = reference.segments.first() {
-            if let Some(resolutions) = aliases.get(&(reference.module.clone(), binding.clone())) {
-                let mut candidates = BTreeSet::new();
-                for resolution in resolutions {
-                    candidates.insert(resolve_from_alias(reference, resolution, index));
-                }
-                return outcome_from_candidates(candidates);
-            }
-        }
+    if let Some(targets) = referenced_alias(reference).and_then(|key| aliases.get(&key)) {
+        let candidates =
+            targets
+                .iter()
+                .filter_map(|target| match target.follow(reference, index) {
+                    AliasTarget::Internal(target) => Some(target),
+                    AliasTarget::Cargo(_) => None,
+                });
+        return outcome_from_candidates(candidates.collect());
     }
 
     resolve_direct(reference, index)
@@ -384,11 +423,14 @@ enum ResolutionOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{AliasMap, ResolutionOutcome, collect_internal_aliases, resolve_reference};
+    use super::{
+        AliasMap, CargoAliasMap, ResolutionOutcome, classified_alias_candidates, collect_aliases,
+        resolve_reference,
+    };
     use crate::common::extraction::{
-        ImportKind,
+        DependencyTarget, ImportKind,
         cargo_project::CargoDependencyScope,
         dependency::{LogicalModule, RawReference},
     };
@@ -445,6 +487,13 @@ mod tests {
         reference.kind = ImportKind::Use;
         reference.binding = Some(binding.to_owned());
         reference
+    }
+
+    fn collect_internal_aliases(
+        references: &[RawReference],
+        index: &BTreeMap<LogicalModule, String>,
+    ) -> AliasMap {
+        collect_aliases(references, index, CargoAliasMap::new())
     }
 
     fn assert_alias_target(reference: &RawReference, aliases: &AliasMap, expected: &str) {
@@ -636,18 +685,89 @@ mod tests {
 
     #[test]
     fn nested_alias_does_not_leak_into_sibling_module() {
+        let current = module("lib", &["consumer"]);
         let aliases = collect_internal_aliases(
-            &[alias(module("lib", &["consumer"]), "this_crate")],
+            &[
+                alias(current.clone(), "this_crate"),
+                use_alias(current.clone(), &["this_crate", "api"], "facade"),
+            ],
             &index(),
         );
 
+        assert_alias_target(
+            &reference(current, &["facade", "Model"]),
+            &aliases,
+            "src/api.rs",
+        );
+        for outside in [module("lib", &["sibling"]), module("bin", &["consumer"])] {
+            assert!(matches!(
+                resolve_reference(
+                    &reference(outside, &["facade", "Model"]),
+                    &index(),
+                    &aliases
+                ),
+                ResolutionOutcome::Unresolved
+            ));
+        }
+    }
+
+    #[test]
+    fn alias_cycles_settle_only_when_a_candidate_can_reach_them() {
+        let current = module("lib", &["consumer"]);
+        let declarations = [
+            use_alias(current.clone(), &["left"], "right"),
+            use_alias(current.clone(), &["right"], "left"),
+            use_alias(current.clone(), &["orphan_a"], "orphan_b"),
+            use_alias(current.clone(), &["orphan_b"], "orphan_a"),
+            alias(current.clone(), "left"),
+        ];
+        let index = index();
+        let aliases = collect_internal_aliases(&declarations, &index);
+
+        assert_eq!(aliases.len(), 2);
+        assert_alias_target(
+            &reference(current.clone(), &["right", "api", "Model"]),
+            &aliases,
+            "src/api.rs",
+        );
         assert!(matches!(
             resolve_reference(
-                &reference(module("lib", &["sibling"]), &["this_crate", "Risk"]),
-                &index(),
-                &aliases,
+                &reference(current, &["orphan_b", "Model"]),
+                &index,
+                &aliases
             ),
             ResolutionOutcome::Unresolved
         ));
+    }
+
+    #[test]
+    fn chained_bindings_keep_internal_and_cargo_alternatives() {
+        let current = module("lib", &["consumer"]);
+        let declarations = [
+            use_alias(current.clone(), &["binding", "api"], "facade"),
+            alias(current.clone(), "binding"),
+            use_alias(current.clone(), &["crate", "sibling"], "binding"),
+        ];
+        let serde = DependencyTarget::External("serde".into());
+        let cargo = CargoAliasMap::from([(
+            (current.clone(), "binding".into()),
+            BTreeSet::from([serde.clone()]),
+        )]);
+        let index = index();
+        let aliases = collect_aliases(&declarations, &index, cargo);
+        let candidates = classified_alias_candidates(
+            &reference(current, &["facade", "Model"]),
+            &index,
+            &aliases,
+        );
+
+        assert_eq!(
+            candidates,
+            BTreeSet::from([
+                DependencyTarget::Internal("src/api.rs".into()),
+                DependencyTarget::Internal("src/sibling.rs".into()),
+                serde,
+            ])
+        );
     }
 }
