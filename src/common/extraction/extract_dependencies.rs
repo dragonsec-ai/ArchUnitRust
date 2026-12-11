@@ -40,7 +40,15 @@ pub(crate) fn extract_dependencies_from_sources(
         if reference.ignored {
             continue;
         }
-        let candidates = classification_candidates(reference, &raw.index, &aliases, project);
+        let mut candidates = classification_candidates(reference, &raw.index, &aliases, project);
+        if !candidates.is_empty() {
+            candidates.retain(|candidate| {
+                candidate.is_external() || !project.excludes_source(candidate.as_str())
+            });
+            if candidates.is_empty() {
+                continue;
+            }
+        }
         let target = match candidates.len() {
             0 => {
                 if reference.kind != ImportKind::Mod {

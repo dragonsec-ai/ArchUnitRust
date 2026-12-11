@@ -38,8 +38,8 @@ fn graph_cache() -> &'static RwLock<GraphCacheState> {
 /// Builds the complete identity for inputs that can change graph extraction.
 ///
 /// `CargoProject` includes canonical workspace and manifest paths, the target directory, workspace
-/// members, target kinds/source roots, and Cargo dependency declarations. New extraction toggles
-/// must be represented here before they are honored by the extractor.
+/// members, target kinds/source roots, Cargo dependency declarations, and workspace exclusions.
+/// New extraction toggles must be represented here before the extractor honors them.
 fn build_graph_cache_key(project: &CargoProject, source_options: SourceOptions) -> GraphCacheKey {
     GraphCacheKey {
         project: project.clone(),
@@ -59,13 +59,16 @@ pub fn extract_graph(
     project: &CargoProject,
     source_options: SourceOptions,
 ) -> Result<GraphExtraction, ArchUnitError> {
-    extract_graph_cached(project, source_options, false).map(|(extraction, _)| extraction)
+    extract_graph_cached(project, source_options).map(|(extraction, _)| extraction)
 }
 
 /// Extracts a graph using the extraction-related settings from one architecture check.
 ///
-/// [`CheckOptions::clears_cache`] empties the shared cache before extraction. Test, example, and
-/// benchmark target selection is mapped from [`CheckOptions::includes_test_sources`].
+/// [`CheckOptions::uses_fresh_graph`] bypasses the shared cache for this check.
+/// [`CheckOptions::clears_cache`] empties it for the entire process before extraction.
+/// Test, example, and benchmark target selection is mapped from
+/// [`CheckOptions::includes_test_sources`]. The supplied project retains its discovered metadata
+/// and source exclusions. Rediscover it to observe changes to those inputs.
 pub fn extract_graph_with_options(
     project: &CargoProject,
     options: &CheckOptions,
@@ -73,12 +76,18 @@ pub fn extract_graph_with_options(
     let source_options = SourceOptions::new().with_dev_targets(options.includes_test_sources());
     let logger = CheckLogger::new(options.logging());
     logger.validate()?;
-    let (extraction, cached) =
-        extract_graph_cached(project, source_options, options.clears_cache())?;
+    if options.clears_cache() {
+        clear_graph_cache()?;
+    }
+    let (extraction, cache_status) = if options.uses_fresh_graph() {
+        (extract_graph_uncached(project, source_options)?, "bypass")
+    } else {
+        let (extraction, cached) = extract_graph_cached(project, source_options)?;
+        (extraction, if cached { "hit" } else { "miss" })
+    };
     if logger.is_enabled_for(LogLevel::Debug) {
         logger.log_progress(format!(
-            "graph cache={}; clear requested={}; include test sources={}",
-            if cached { "hit" } else { "miss" },
+            "graph cache={cache_status}; clear requested={}; include test sources={}",
             options.clears_cache(),
             options.includes_test_sources(),
         ))?;
@@ -114,11 +123,7 @@ pub fn clear_graph_cache() -> Result<(), ArchUnitError> {
 fn extract_graph_cached(
     project: &CargoProject,
     source_options: SourceOptions,
-    clear_before: bool,
 ) -> Result<(GraphExtraction, bool), ArchUnitError> {
-    if clear_before {
-        clear_graph_cache()?;
-    }
     let key = build_graph_cache_key(project, source_options);
     let generation = {
         let cache = graph_cache().read().map_err(|_| cache_lock_error("read"))?;

@@ -45,6 +45,9 @@ pub fn enumerate_source_files(
     let mut sources = BTreeMap::new();
 
     for member_root in &member_roots {
+        if project.excludes_source_directory(member_root) {
+            continue;
+        }
         visit_directory(
             project,
             member_root,
@@ -99,7 +102,9 @@ fn visit_directory(
         })?;
 
         if file_type.is_dir() {
-            if should_prune_directory(project, member_root, &path, member_roots) {
+            if should_prune_directory(project, member_root, &path, member_roots)
+                || project.excludes_source_directory(&path)
+            {
                 continue;
             }
             visit_directory(
@@ -124,6 +129,9 @@ fn visit_directory(
         let Some(identifier) = workspace_identifier(project.root(), &path) else {
             continue;
         };
+        if project.excludes_source(&identifier) {
+            continue;
+        }
         sources.insert(identifier.clone(), SourceFile::new(path, identifier));
     }
 
