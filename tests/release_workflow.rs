@@ -41,43 +41,56 @@ fn manifest_and_archive_metadata_are_ready_for_crates_io() {
 }
 
 #[test]
-fn automatic_release_requires_main_and_revalidates_the_package() {
+fn release_requires_a_selected_main_commit_and_uses_its_quality_gate() {
     let workflow = read(".github/workflows/release.yml");
 
-    assert!(workflow.starts_with(
-        "name: Release\n\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
-    ));
+    assert!(workflow.starts_with("name: Release\n\non:\n  workflow_dispatch:\n"));
+    assert!(!workflow.contains("\n  push:"));
+    assert!(workflow.contains("      version:\n"));
+    assert!(workflow.contains("      revision:\n"));
+    assert!(workflow.contains("[ \"$GITHUB_REF\" != refs/heads/main ]"));
+    assert!(workflow.contains("[ \"$GITHUB_SHA\" != \"$RELEASE_SHA\" ]"));
     assert!(workflow.contains("  cancel-in-progress: false\n"));
     assert!(workflow.contains("if: github.ref == 'refs/heads/main'"));
     assert!(workflow.contains("environment: release"));
+    assert!(workflow.contains("needs: request"));
+    assert!(workflow.contains("uses: ./.github/workflows/ci.yml"));
     assert!(workflow.contains("needs: checks"));
+    assert!(workflow.contains("ref: ${{ github.sha }}"));
     assert!(workflow.contains("persist-credentials: false"));
-    assert!(workflow.contains("cargo +stable fmt --all -- --check"));
-    assert!(workflow.contains(
-        "cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings"
-    ));
-    assert!(workflow.contains("cargo +stable test --workspace --all-features --locked"));
-    assert!(workflow.contains("cargo +stable publish --dry-run --locked"));
-    assert!(workflow.contains("python3 .github/scripts/release.py"));
+    assert!(!workflow.contains("git push"));
     assert!(workflow.contains("CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}"));
-    assert!(workflow.contains("cargo +stable publish --locked"));
 }
 
 #[test]
-fn release_is_tagged_only_after_the_registry_consumer_passes() {
+fn release_checks_the_tested_archive_before_publication_and_tagging() {
     let workflow = read(".github/workflows/release.yml");
+    let evidence = position(
+        &workflow,
+        "            \"$RUNNER_TEMP/release-package-evidence/archive.json\"",
+    );
+    let plan = position(&workflow, "python3 .github/scripts/release.py plan");
+    let tag_preflight = position(&workflow, "      - name: Check that the release tag");
+    let rebuild = position(&workflow, "cargo +stable package --locked --no-verify");
+    let dry_run = position(&workflow, "cargo +stable publish --dry-run --locked");
+    let local_archive = position(&workflow, "--local-archive");
     let publish = position(&workflow, "          cargo +stable publish --locked");
     let verify = position(
         &workflow,
         "      - name: Install the exact registry version",
     );
     let consumer = position(&workflow, "cargo +stable test --manifest-path");
+    let registry_archive = position(&workflow, "      - name: Match the registry archive");
     let release = position(&workflow, "            gh release create");
 
+    assert!(workflow.contains("name: packaged-consumer"));
+    assert!(plan < evidence && evidence < tag_preflight);
+    assert!(tag_preflight < rebuild && rebuild < local_archive);
+    assert!(local_archive < dry_run && dry_run < publish);
     assert!(publish < verify);
     assert!(verify < consumer);
-    assert!(consumer < release);
-    assert!(workflow.contains("git push origin HEAD:main"));
+    assert!(consumer < registry_archive && registry_archive < release);
+    assert!(workflow.contains("if: steps.plan.outputs.publish == 'true'"));
     assert!(workflow.contains("for attempt in $(seq 1 18)"));
     assert!(workflow.contains("contents: write"));
 }
@@ -90,7 +103,7 @@ fn pages_deploy_only_the_latest_verified_release_with_its_source_revision() {
     assert!(position(&release, "            gh release create") < documentation);
     for (job_output, pages_input) in [("version", "release_version"), ("sha", "release_revision")] {
         assert!(release[..documentation].contains(&format!(
-            "{job_output}: ${{{{ steps.prepare.outputs.{job_output} }}}}"
+            "{job_output}: ${{{{ steps.plan.outputs.{job_output} }}}}"
         )));
         assert!(release[documentation..].contains(&format!(
             "{pages_input}: ${{{{ needs.publish.outputs.{job_output} }}}}"

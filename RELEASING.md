@@ -1,64 +1,59 @@
 # Releasing ArchUnitRust
 
-The crates.io package and Rust import are both named **archunit**. Every push or merge to main
-starts the Release workflow. A manual workflow dispatch on main retries or completes a release.
+The crates.io package and Rust import are both named **archunit**. A maintainer selects the
+exact version and full reviewed commit SHA when dispatching **Release** from `main`.
+Publishing is a separate action from merging a pull request.
 
-## Credentials
+## Prepare and rehearse
 
-The repository secret CARGO_REGISTRY_TOKEN contains a crates.io API token permitted to publish
-archunit. The first publication also needs permission to create this crate, and the account must
-have a verified email address. The token is exposed only to the cargo publish step; it is not
-stored in Git or passed as a command-line argument.
+1. Stage the chosen version on a clean release branch with
+   `python .github/scripts/release.py stage <version>`. This updates the manifest, lockfile,
+   changelog, installation examples, and exact-version consumer fixture.
+2. Use a candidate version such as `1.0.0-rc.1` for a local or CI package rehearsal. Commit the
+   candidate metadata on its rehearsal branch and run the quality gates in
+   [CONTRIBUTING.md](CONTRIBUTING.md). The **packaged-consumer** artifact records the version,
+   commit, SHA-256, and the standalone native test on passing and failing source.
+3. Before final promotion, finish the compatibility, migration, and candidate checks in the
+   [1.0 roadmap](https://github.com/dragonsec-ai/ArchUnitRust/issues/103). Review the stable
+   version and release notes in a metadata pull request. Run the package and repository gates
+   again for that versioned revision.
 
-Maintainers can replace the secret with GitHub's repository settings or
-gh secret set CARGO_REGISTRY_TOKEN --repo LukasNiessen/ArchUnitRust, supplying the token on stdin.
+In the 1.x series, choose a patch for compatible fixes, a minor for compatible additions, and
+a major for a breaking change to the supported contract. Use a higher stable version than each
+published stable release, including a yanked one. Candidate versions are for staged package
+verification in this workflow.
 
-## Automatic releases
+## Publish a reviewed stable version
 
-1. The reusable CI workflow runs formatting, Clippy, documentation, archive validation, the full
-   Linux/Windows/macOS test matrix, architecture tests, MSRV checks, and release-script tests.
-2. The release script checks crates.io. It uses Cargo.toml's version for the first publication.
-   For a new source commit whose manifest version is already published, it increments the latest
-   stable patch version. An explicit higher minor or major version in Cargo.toml is honored.
-3. The script updates the root manifest and lockfile, current installation examples, changelog,
-   and exact-version registry-consumer fixture. It commits only those release metadata files.
-4. The workflow reruns the quality gates and cargo publish --dry-run on that exact clean commit,
-   then pushes the metadata commit to main without force. If main advanced in the meantime, the
-   push fails before uploading; the newer main run will release the combined changes.
-5. cargo publish --locked uploads the crate. A separate temporary Cargo project then installs the
-   exact published version from crates.io and runs an architecture test against its own source.
-6. Only after that consumer passes does the workflow create the matching tag and GitHub release.
-7. The release workflow builds and deploys the guide and API reference from that verified release
-   commit. A standalone Documentation dispatch builds a preview artifact. Production Pages tracks
-   the latest verified GitHub release.
+1. In GitHub Actions, dispatch **Release** from `main` with the exact stable version from
+   `Cargo.toml` and the full SHA of the reviewed commit. If `main` advanced before dispatch,
+   review the new commit and its package evidence before selecting it.
+2. The release runs the complete CI matrix, including Rust 1.85 and the clean packaged consumer.
+   The job rebuilds the crate and compares its checksum with the tested package before running
+   Cargo's publish dry run.
+   A GitHub release tag must be available or already point to the selected commit.
+3. After upload, a fresh standalone project installs the exact version from crates.io. The workflow
+   compares the downloaded archive checksum and source revision with the CI evidence before
+   creating the tag and release. Pages then builds both the guide and API reference from that
+   verified commit. A standalone Documentation dispatch produces a preview artifact.
 
-Ordinary product changes still follow the issue/branch/PR workflow. The release bot is the explicit
-exception for version metadata on main. Its GITHUB_TOKEN push does not trigger another workflow,
-so automatic version bumps do not cause a release loop. Release attempts are serialized; GitHub
-may replace an older pending run with a newer one, which includes the intervening main changes.
+Verify the version on crates.io and docs.rs, the release commit and notes on GitHub, and the
+version shown in the public guide. The workflow exposes `CARGO_REGISTRY_TOKEN` only to the Cargo
+upload step. Maintainers can manage the secret in the repository settings.
 
-## Retrying failures
+## Retry a release
 
-Use the GitHub Actions rerun controls or dispatch Release on main. Each metadata commit records
-the original source SHA in a Release-Source trailer. A rerun recovers that commit, and compares
-the archive's .cargo_vcs_info.json commit with the checkout. If that exact version and commit are
-already on crates.io, publishing is skipped and registry verification/release creation resume.
-A registry or network error fails the job; only an HTTP 404 means the crate does not yet exist.
+Rerun the failed jobs in the original run to keep the selected commit and package evidence.
+If crates.io already has the tested archive from that commit, the workflow resumes at verification.
+An archive or tag mismatch stops the release. A yanked crate version remains reserved and a
+released tag stays attached to its original commit.
 
-If documentation deployment fails, rerun the failed jobs in that release run. The Pages job
-checks the latest GitHub release before deployment so a retry for an older version cannot replace
-the current guide and API reference.
-
-Crates.io versions cannot be overwritten, including yanked versions. Never force a release tag
-to point at different source. If a published version has a product defect, fix it through a PR;
-the next main run publishes a new patch.
+If documentation deployment fails, rerun that job in the release run. The Pages job checks the
+latest GitHub release before deployment so a retry for an older version leaves the current guide
+and API reference in place.
 
 ## Local checks
 
-Run the Cargo gates in CONTRIBUTING.md, plus:
-
-    python -m unittest discover -s .github/scripts -p "test_*.py"
-    cargo publish --dry-run --locked
-
-The release script itself is intended for GitHub Actions: it requires GITHUB_SHA and GITHUB_OUTPUT,
-reads crates.io, and may create a local metadata commit. Do not run it in a dirty development tree.
+Run the Cargo gates in [CONTRIBUTING.md](CONTRIBUTING.md) and
+`python -m unittest discover -s .github/scripts -p "test_*.py"`.
+`cargo package --locked` builds the versioned artifact for a standalone consumer.
