@@ -31,14 +31,14 @@ graph, and evaluates the rule.
 
 ## Install
 
-ArchUnitRust 0.0.6 installs from crates.io as a development dependency and requires Rust 1.85 or
+ArchUnitRust 0.0.7 installs from crates.io as a development dependency and requires Rust 1.85 or
 newer:
 
 ```console
-cargo add --dev archunit@0.0.6
+cargo add --dev archunit@0.0.7
 ```
 
-The equivalent manifest entry is `archunit = "0.0.6"` under `[dev-dependencies]`. Cargo records the
+The equivalent manifest entry is `archunit = "0.0.7"` under `[dev-dependencies]`. Cargo records the
 resolved registry version in `Cargo.lock`.
 
 ## Your first rule
