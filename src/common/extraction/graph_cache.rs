@@ -38,8 +38,8 @@ fn graph_cache() -> &'static RwLock<GraphCacheState> {
 /// Builds the complete identity for inputs that can change graph extraction.
 ///
 /// `CargoProject` includes canonical workspace and manifest paths, the target directory, workspace
-/// members, target kinds/source roots, and Cargo dependency declarations. New extraction toggles
-/// must be represented here before they are honored by the extractor.
+/// members, target kinds/source roots, Cargo dependency declarations, and workspace exclusions.
+/// New extraction toggles must be represented here before the extractor honors them.
 fn build_graph_cache_key(project: &CargoProject, source_options: SourceOptions) -> GraphCacheKey {
     GraphCacheKey {
         project: project.clone(),
