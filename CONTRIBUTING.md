@@ -54,7 +54,7 @@ and runs with the pull request's test merge commit when GitHub can create it.
 
 | Check | Evidence |
 | --- | --- |
-| Format, lint, document, and package | Formatting, all-target Clippy, rustdoc with warnings denied, and a standalone consumer of the same packaged crate on stable and Rust 1.85. Download `packaged-consumer` for the archive identity, compiler version, compatibility tests, and native test on passing and failing source. |
+| Format, lint, document, and package | Formatting, all-target Clippy, rustdoc with warnings denied, and standalone consumers of the same packaged crate on stable and Rust 1.85. Download `packaged-consumer` for the archive identity, compiler version, compatibility tests, and the passing, failing, and restored workspace controls. |
 | Test on Ubuntu, Windows, and macOS | The full Cargo suite on each host. |
 | Dogfood the public architecture API | The library's own architecture rules. |
 | Build on Rust 1.85.0 | Every Cargo target and feature on the minimum supported compiler. |

@@ -61,6 +61,68 @@ Three details matter before the second rule:
   `Result<Vec<Violation>, ArchUnitError>`. The assertion macro turns either a non-empty violation
   list or an error into one useful test failure.
 
+## Cargo workspace quickstart
+
+Put the architecture test in one member crate and use workspace-relative paths for its layers.
+In this example, `service` can link against `storage`, and the architecture test keeps its API
+module independent of storage.
+
+Use this root `Cargo.toml` with library crates in `crates/service` and `crates/storage`.
+
+```toml
+[workspace]
+members = ["crates/service", "crates/storage"]
+resolver = "3"
+```
+
+In the service manifest, declare the local Cargo dependency. Expose the service API with
+`pub mod api;` in `crates/service/src/lib.rs`.
+
+```toml
+[dependencies]
+storage = { path = "../storage" }
+```
+
+Install the exact release from the workspace root.
+
+```console
+cargo add --package service --dev "archunit@=0.0.8"
+```
+
+Save this rule as `crates/service/tests/architecture.rs`. Discovery starts at the member
+manifest directory and finds the enclosing workspace.
+
+```rust,no_run
+use archunit::{assert_passes, project_layers_in};
+
+#[test]
+fn api_stays_out_of_storage() {
+    let rule = project_layers_in(env!("CARGO_MANIFEST_DIR"))
+        .layer("api")
+        .defined_by("crates/service/src/api.rs")
+        .layer("storage")
+        .defined_by("crates/storage/src/**")
+        .where_layer("api")
+        .may_not_depend_on_layers(&["storage"]);
+
+    assert_passes!(rule);
+}
+```
+
+To try the boundary, let `health()` in `crates/service/src/api.rs` return `"ok"` and give
+`crates/storage/src/lib.rs` a public `schema_version() -> u32` function. Run this command from the
+workspace root. Commit `Cargo.lock` so CI uses the same resolution.
+
+```console
+cargo test --workspace --locked
+```
+
+Add `let _version = storage::schema_version();` inside `health()` and run the same command.
+The rule reports the forbidden `api` → `storage` layer dependency and includes the concrete
+`crates/service/src/api.rs` → `crates/storage/src/lib.rs` path reference. Remove the call and the
+rule passes again. A copy of the complete example lives in
+[`tests/fixtures/workspace_quickstart`](https://github.com/dragonsec-ai/ArchUnitRust/tree/main/tests/fixtures/workspace_quickstart).
+
 ## Where to go next
 
 - [The grammar](grammar.md) explains entry points, scopes, moods, conditions, and terminals.
@@ -73,6 +135,7 @@ Three details matter before the second rule:
 - [Running a rule](running.md) covers options, logging, ignored imports, results, and failures.
 - [How it works](internals.md) describes the source-to-report pipeline and repository boundaries.
 - [Compatibility](compatibility.md) defines the 1.x API, defaults, and report formats.
+- [Upgrade to 1.0](migration.md) covers changes you may see when moving from 0.0.4.
 
 The generated [Rust API reference]({{ site.api_reference_path | relative_url }}) sits beside this
 guide. The source code and its public doc comments remain the authority when a guide explanation

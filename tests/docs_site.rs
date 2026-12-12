@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use regex::Regex;
 
 const DOCS: &str = "docs";
-const PAGES: [(&str, &str, usize); 11] = [
+const PAGES: [(&str, &str, usize); 12] = [
     ("index.md", "ArchUnitRust", 1),
     ("grammar.md", "The grammar", 2),
     ("patterns.md", "Patterns and identifiers", 3),
@@ -15,12 +15,29 @@ const PAGES: [(&str, &str, usize); 11] = [
     ("running.md", "Running a rule", 9),
     ("internals.md", "How it works", 10),
     ("compatibility.md", "Compatibility", 11),
+    ("migration.md", "Upgrade to 1.0", 12),
 ];
 
 #[derive(Debug)]
 struct Page {
     content: String,
     front_matter: BTreeMap<String, String>,
+}
+
+#[test]
+fn workspace_quickstart_matches_the_packaged_consumer() {
+    let guide = read_page("index.md").content.replace("\r\n", "\n");
+    let rule = fs::read_to_string(
+        "tests/fixtures/workspace_quickstart/crates/service/tests/architecture.rs",
+    )
+    .expect("workspace quickstart rule")
+    .replace("\r\n", "\n");
+    assert!(guide.contains(&format!("```rust,no_run\n{}\n```", rule.trim_end())));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(guide.contains(&format!(
+        "cargo add --package service --dev \"archunit@={version}\""
+    )));
+    assert!(guide.contains("cargo test --workspace --locked"));
 }
 
 #[test]

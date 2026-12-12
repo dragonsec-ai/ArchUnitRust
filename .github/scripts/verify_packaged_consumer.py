@@ -21,6 +21,16 @@ EXPECTED_EVIDENCE = (
     "File 'src/api.rs' depends on forbidden file 'src/persistence.rs'. "
     "Evidence: src/api.rs -> src/persistence.rs [path_reference]."
 )
+FORBIDDEN_WORKSPACE_API = '''pub fn health() -> &'static str {
+    let _version = storage::schema_version();
+    "ok"
+}
+'''
+WORKSPACE_EVIDENCE = (
+    "Layer 'api' depends on forbidden layer 'storage'. "
+    "File dependency: 'crates/service/src/api.rs' -> 'crates/storage/src/lib.rs'. "
+    "Evidence: crates/service/src/api.rs -> crates/storage/src/lib.rs [path_reference]."
+)
 
 
 def run_cargo(arguments, consumer, environment, logfile):
@@ -43,7 +53,71 @@ def fail_with_log(message, result):
     raise SystemExit(f"{message}\n\n{result.stdout}")
 
 
-def verify(fixture, archive, expected_revision, evidence):
+def verify_archive_resolution(consumer, crate_root, version, host, environment, evidence):
+    metadata = run_cargo(
+        ["metadata", "--format-version", "1", "--filter-platform", host],
+        consumer,
+        environment,
+        evidence / "cargo-metadata.log",
+    )
+    if metadata.returncode:
+        fail_with_log("Could not resolve the standalone consumer.", metadata)
+    # Cargo's JSON is on stdout, but resolving dependencies can also emit diagnostics.
+    metadata_json = next(line for line in metadata.stdout.splitlines() if line.startswith("{"))
+    packages = json.loads(metadata_json)["packages"]
+    resolved = [package for package in packages if package["name"] == "archunit"]
+    if len(resolved) != 1 or (
+        resolved[0]["version"] != version
+        or Path(resolved[0]["manifest_path"]).resolve() != (crate_root / "Cargo.toml").resolve()
+    ):
+        raise SystemExit(f"The consumer did not resolve archunit {version} from the extracted archive.")
+
+
+def archive_patch(crate_root):
+    package_path = json.dumps(crate_root.as_posix(), ensure_ascii=False)
+    return f"\n[patch.crates-io]\narchunit = {{ path = {package_path} }}\n"
+
+
+def verify_workspace(fixture, workspace, crate_root, version, host, environment, evidence):
+    evidence.mkdir(exist_ok=True)
+    shutil.copytree(fixture, workspace, ignore=shutil.ignore_patterns("Cargo.lock", "target"))
+    manifest = workspace / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + archive_patch(crate_root), encoding="utf-8")
+    installed = run_cargo(
+        ["add", "--package", "service", "--dev", f"archunit@={version}"],
+        workspace,
+        environment,
+        evidence / "install.log",
+    )
+    if installed.returncode:
+        fail_with_log("Could not install the packaged crate in the workspace.", installed)
+    verify_archive_resolution(workspace, crate_root, version, host, environment, evidence)
+
+    command = ["test", "--workspace", "--locked"]
+    passing = run_cargo(command, workspace, environment, evidence / "passing.log")
+    if passing.returncode or "api_stays_out_of_storage ... ok" not in passing.stdout:
+        fail_with_log("Expected the documented workspace rule to pass.", passing)
+
+    source = workspace / "crates/service/src/api.rs"
+    original = source.read_bytes()
+    try:
+        source.write_text(FORBIDDEN_WORKSPACE_API, encoding="utf-8")
+        failing = run_cargo(command, workspace, environment, evidence / "failing.log")
+        if (
+            not failing.returncode
+            or "api_stays_out_of_storage ... FAILED" not in failing.stdout
+            or WORKSPACE_EVIDENCE not in failing.stdout
+        ):
+            fail_with_log("Expected the workspace edit to report the forbidden layer dependency.", failing)
+    finally:
+        source.write_bytes(original)
+
+    restored = run_cargo(command, workspace, environment, evidence / "restored.log")
+    if restored.returncode or "api_stays_out_of_storage ... ok" not in restored.stdout:
+        fail_with_log("Expected the documented workspace rule to pass after restoring source.", restored)
+
+
+def verify(fixture, archive, expected_revision, evidence, workspace_fixture=None):
     evidence.mkdir(parents=True, exist_ok=True)
     template = (fixture / "Cargo.toml.template").read_text(encoding="utf-8")
     version_requirement = tomllib.loads(template)["dev-dependencies"]["archunit"]
@@ -73,9 +147,8 @@ def verify(fixture, archive, expected_revision, evidence):
         consumer = work / "consumer"
         for directory in ("src", "tests"):
             shutil.copytree(fixture / directory, consumer / directory)
-        package_path = json.dumps(crate_root.as_posix(), ensure_ascii=False)
         (consumer / "Cargo.toml").write_text(
-            template + f"\n[patch.crates-io]\narchunit = {{ path = {package_path} }}\n",
+            template + archive_patch(crate_root),
             encoding="utf-8",
         )
         environment = os.environ.copy()
@@ -85,23 +158,7 @@ def verify(fixture, archive, expected_revision, evidence):
         compiler = subprocess.check_output(["rustc", "-vV"], cwd=consumer, text=True)
         (evidence / "rustc.txt").write_text(compiler, encoding="utf-8")
         host = next(line.removeprefix("host: ") for line in compiler.splitlines() if line.startswith("host: "))
-        metadata = run_cargo(
-            ["metadata", "--format-version", "1", "--filter-platform", host],
-            consumer,
-            environment,
-            evidence / "cargo-metadata.log",
-        )
-        if metadata.returncode:
-            fail_with_log("Could not resolve the standalone consumer.", metadata)
-        # Cargo's JSON is on stdout, but resolving dependencies can also emit diagnostics.
-        metadata_json = next(line for line in metadata.stdout.splitlines() if line.startswith("{"))
-        packages = json.loads(metadata_json)["packages"]
-        resolved = [package for package in packages if package["name"] == "archunit"]
-        if len(resolved) != 1 or (
-            resolved[0]["version"] != version
-            or Path(resolved[0]["manifest_path"]).resolve() != (crate_root / "Cargo.toml").resolve()
-        ):
-            raise SystemExit(f"The consumer did not resolve archunit {version} from the extracted archive.")
+        verify_archive_resolution(consumer, crate_root, version, host, environment, evidence)
 
         command = ["test", "--locked", "--test", "architecture"]
         passing = run_cargo(command, consumer, environment, evidence / "passing.log")
@@ -132,17 +189,24 @@ def verify(fixture, archive, expected_revision, evidence):
         ):
             fail_with_log("Expected the source-only edit to produce the forbidden dependency finding.", failing)
 
+        if workspace_fixture is not None:
+            verify_workspace(
+                workspace_fixture, work / "workspace", crate_root, version, host, environment,
+                evidence / "workspace",
+            )
+
     print(f"Verified archunit {version} from {actual_revision} on passing and failing consumer source.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
+    parser.add_argument("--workspace-fixture", type=Path)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     options = parser.parse_args()
-    verify(options.fixture, options.archive, options.revision, options.evidence)
+    verify(options.fixture, options.archive, options.revision, options.evidence, options.workspace_fixture)
 
 
 if __name__ == "__main__":
