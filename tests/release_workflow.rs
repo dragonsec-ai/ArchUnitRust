@@ -24,11 +24,13 @@ fn manifest_and_archive_metadata_are_ready_for_crates_io() {
             "publish exclusions are missing {repository_only}"
         );
     }
-    assert!(manifest.contains("homepage = \"https://lukasniessen.github.io/ArchUnitRust/\""));
+    assert!(manifest.contains("homepage = \"https://dragonsec-ai.github.io/ArchUnitRust/\""));
     assert!(
-        manifest.contains(
-            "documentation = \"https://lukasniessen.github.io/ArchUnitRust/api/archunit/\""
-        )
+        !manifest.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "documentation")
+        }),
+        "crates.io should link to the documentation for the selected version on docs.rs"
     );
 
     let license = read("LICENSE");
