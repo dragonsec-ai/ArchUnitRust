@@ -89,6 +89,13 @@ Install the exact release from the workspace root.
 cargo add --package service --dev "archunit@=0.0.8"
 ```
 
+The equivalent entry in `crates/service/Cargo.toml` is:
+
+```toml
+[dev-dependencies]
+archunit = "=0.0.8"
+```
+
 Save this rule as `crates/service/tests/architecture.rs`. Discovery starts at the member
 manifest directory and finds the enclosing workspace.
 

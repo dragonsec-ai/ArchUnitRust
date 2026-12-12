@@ -43,6 +43,7 @@ class ReleaseTests(unittest.TestCase):
             "docs/index.md": (
                 'cargo add --dev archunit@1.0.0\nUse `archunit = "1.0.0"` in the manifest.\n'
                 'cargo add --package service --dev "archunit@=1.0.0"\n'
+                'archunit = "=1.0.0"\n'
             ),
             "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-12-11\n"
                             "[Unreleased]: old\n",
@@ -81,10 +82,9 @@ class ReleaseTests(unittest.TestCase):
         release.validate_metadata(Path.cwd(), "1.1.0-rc.1")
         lock = Path("Cargo.lock").read_text(encoding="utf-8")
         self.assertIn('name = "other"\nversion = "1.0.0"', lock)
-        self.assertIn(
-            'cargo add --package service --dev "archunit@=1.1.0-rc.1"',
-            Path("docs/index.md").read_text(encoding="utf-8"),
-        )
+        guide = Path("docs/index.md").read_text(encoding="utf-8")
+        self.assertIn('cargo add --package service --dev "archunit@=1.1.0-rc.1"', guide)
+        self.assertIn('archunit = "=1.1.0-rc.1"', guide)
         self.assertIn("## [1.0.0] - 2026-12-11", Path("CHANGELOG.md").read_text(encoding="utf-8"))
         self.assertEqual(self.revision, release.git("rev-parse", "HEAD"))
 

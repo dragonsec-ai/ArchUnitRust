@@ -83,14 +83,10 @@ def verify_workspace(fixture, workspace, crate_root, version, host, environment,
     shutil.copytree(fixture, workspace, ignore=shutil.ignore_patterns("Cargo.lock", "target"))
     manifest = workspace / "Cargo.toml"
     manifest.write_text(manifest.read_text(encoding="utf-8") + archive_patch(crate_root), encoding="utf-8")
-    installed = run_cargo(
-        ["add", "--package", "service", "--dev", f"archunit@={version}"],
-        workspace,
-        environment,
-        evidence / "install.log",
-    )
-    if installed.returncode:
-        fail_with_log("Could not install the packaged crate in the workspace.", installed)
+    # Cargo add looks up versions in the registry, so stage the equivalent manifest entry here.
+    member = workspace / "crates/service/Cargo.toml"
+    with member.open("a", encoding="utf-8") as output:
+        output.write(f'\n[dev-dependencies]\narchunit = "={version}"\n')
     verify_archive_resolution(workspace, crate_root, version, host, environment, evidence)
 
     command = ["test", "--workspace", "--locked"]

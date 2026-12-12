@@ -115,6 +115,7 @@ def update_metadata(root, old, new, source, today=None):
             (f"archunit@{old}", f"archunit@{new}"),
             (f"archunit@={old}", f"archunit@={new}"),
             (f'archunit = "{old}"', f'archunit = "{new}"'),
+            (f'archunit = "={old}"', f'archunit = "={new}"'),
             (f"archunit\N{GRAVE ACCENT} {old}", f"archunit\N{GRAVE ACCENT} {new}"),
             (f"ArchUnitRust {old} installs", f"ArchUnitRust {new} installs"),
         ):
@@ -158,9 +159,11 @@ def validate_metadata(root, version):
         for expected in (f"cargo add --dev archunit@{version}", f'archunit = "{version}"'):
             if expected not in documentation:
                 raise RuntimeError(f"{path} must show the selected installation version.")
-        if path == "docs/index.md" and (
-            f'cargo add --package service --dev "archunit@={version}"' not in documentation
-        ):
+        workspace_install = (
+            f'cargo add --package service --dev "archunit@={version}"',
+            f'archunit = "={version}"',
+        )
+        if path == "docs/index.md" and any(step not in documentation for step in workspace_install):
             raise RuntimeError("The workspace quickstart must pin the selected version.")
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     if not re.search(rf"(?m)^## \[{re.escape(version)}\] - ", changelog):

@@ -37,6 +37,7 @@ fn workspace_quickstart_matches_the_packaged_consumer() {
     assert!(guide.contains(&format!(
         "cargo add --package service --dev \"archunit@={version}\""
     )));
+    assert!(guide.contains(&format!("[dev-dependencies]\narchunit = \"={version}\"")));
     assert!(guide.contains("cargo test --workspace --locked"));
 }
 
