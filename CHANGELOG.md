@@ -5,6 +5,10 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-12
+
+- Release prepared from [11dcae2](https://github.com/LukasNiessen/ArchUnitRust/commit/11dcae266bd946fc8a9e0c892a8d3eec0f2489d5).
+
 - Point the crate homepage to the current guide and let crates.io link to versioned docs.rs.
 
 ## [0.0.8] - 2026-12-11
@@ -55,7 +59,7 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Conditional compilation branches are modeled as a conservative union.
 - Dependency nodes are source files rather than individual Rust items.
 
-[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v1.0.0-rc.3...HEAD
 [0.0.1]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.1
 
 [0.0.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.2
@@ -71,3 +75,5 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 [0.0.7]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.7
 
 [0.0.8]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.8
+
+[1.0.0-rc.3]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v1.0.0-rc.3

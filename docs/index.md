@@ -31,14 +31,14 @@ graph, and evaluates the rule.
 
 ## Install
 
-ArchUnitRust 0.0.8 installs from crates.io as a development dependency and requires Rust 1.85 or
+ArchUnitRust 1.0.0-rc.3 installs from crates.io as a development dependency and requires Rust 1.85 or
 newer:
 
 ```console
-cargo add --dev archunit@0.0.8
+cargo add --dev archunit@1.0.0-rc.3
 ```
 
-The equivalent manifest entry is `archunit = "0.0.8"` under `[dev-dependencies]`. Cargo records the
+The equivalent manifest entry is `archunit = "1.0.0-rc.3"` under `[dev-dependencies]`. Cargo records the
 resolved registry version in `Cargo.lock`.
 
 ## Your first rule
@@ -86,14 +86,14 @@ storage = { path = "../storage" }
 Install the exact release from the workspace root.
 
 ```console
-cargo add --package service --dev "archunit@=0.0.8"
+cargo add --package service --dev "archunit@=1.0.0-rc.3"
 ```
 
 The equivalent entry in `crates/service/Cargo.toml` is:
 
 ```toml
 [dev-dependencies]
-archunit = "=0.0.8"
+archunit = "=1.0.0-rc.3"
 ```
 
 Save this rule as `crates/service/tests/architecture.rs`. Discovery starts at the member

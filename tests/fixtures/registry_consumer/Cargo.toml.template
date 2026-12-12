@@ -6,5 +6,5 @@ rust-version = "1.85"
 publish = false
 
 [dev-dependencies]
-archunit = "=0.0.8"
+archunit = "=1.0.0-rc.3"
 serde_json = "1"
