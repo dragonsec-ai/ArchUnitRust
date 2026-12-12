@@ -189,6 +189,11 @@ fn every_chapter_is_attached_to_the_doctest_host() {
 #[test]
 fn site_shell_is_accessible_portable_and_excludes_architecture_records() {
     let config = fs::read_to_string("docs/_config.yml").expect("site config should be readable");
+    assert!(
+        config
+            .lines()
+            .any(|line| line == "url: https://dragonsec-ai.github.io")
+    );
     assert!(config.contains("baseurl: /ArchUnitRust"));
     assert!(config.contains("- jekyll-relative-links"));
     assert!(config.contains("- PORTING_PLAN.md"));

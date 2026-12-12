@@ -5,6 +5,8 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+- Point the crate homepage to the current guide and let crates.io link to versioned docs.rs.
+
 ## [0.0.8] - 2026-12-11
 
 - Automated release of changes through [8a15eb2](https://github.com/LukasNiessen/ArchUnitRust/commit/8a15eb2b662140dac974bca4e6038ee64169661b).
