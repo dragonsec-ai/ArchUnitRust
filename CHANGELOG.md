@@ -5,6 +5,10 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-12
+
+- Release prepared from [06ae5c1](https://github.com/LukasNiessen/ArchUnitRust/commit/06ae5c1adf1ff9bbc7c2fb68c2fbcd42e6a48c4f).
+
 ## [0.0.8] - 2026-12-11
 
 - Automated release of changes through [8a15eb2](https://github.com/LukasNiessen/ArchUnitRust/commit/8a15eb2b662140dac974bca4e6038ee64169661b).
@@ -53,7 +57,7 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Conditional compilation branches are modeled as a conservative union.
 - Dependency nodes are source files rather than individual Rust items.
 
-[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v1.0.0-rc.2...HEAD
 [0.0.1]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.1
 
 [0.0.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.2
@@ -69,3 +73,5 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 [0.0.7]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.7
 
 [0.0.8]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.8
+
+[1.0.0-rc.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v1.0.0-rc.2
