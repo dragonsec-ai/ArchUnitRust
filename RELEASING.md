@@ -28,6 +28,9 @@ gh secret set CARGO_REGISTRY_TOKEN --repo LukasNiessen/ArchUnitRust, supplying t
 5. cargo publish --locked uploads the crate. A separate temporary Cargo project then installs the
    exact published version from crates.io and runs an architecture test against its own source.
 6. Only after that consumer passes does the workflow create the matching tag and GitHub release.
+7. The release workflow builds and deploys the guide and API reference from that verified release
+   commit. A standalone Documentation dispatch builds a preview artifact. Production Pages tracks
+   the latest verified GitHub release.
 
 Ordinary product changes still follow the issue/branch/PR workflow. The release bot is the explicit
 exception for version metadata on main. Its GITHUB_TOKEN push does not trigger another workflow,
@@ -41,6 +44,10 @@ the original source SHA in a Release-Source trailer. A rerun recovers that commi
 the archive's .cargo_vcs_info.json commit with the checkout. If that exact version and commit are
 already on crates.io, publishing is skipped and registry verification/release creation resume.
 A registry or network error fails the job; only an HTTP 404 means the crate does not yet exist.
+
+If documentation deployment fails, rerun the failed jobs in that release run. The Pages job
+checks the latest GitHub release before deployment so a retry for an older version cannot replace
+the current guide and API reference.
 
 Crates.io versions cannot be overwritten, including yanked versions. Never force a release tag
 to point at different source. If a published version has a product defect, fix it through a PR;

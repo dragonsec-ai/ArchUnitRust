@@ -170,6 +170,11 @@ fn every_chapter_is_attached_to_the_doctest_host() {
 #[test]
 fn site_shell_is_accessible_portable_and_excludes_architecture_records() {
     let config = fs::read_to_string("docs/_config.yml").expect("site config should be readable");
+    assert!(
+        config
+            .lines()
+            .any(|line| line == "url: https://dragonsec-ai.github.io")
+    );
     assert!(config.contains("baseurl: /ArchUnitRust"));
     assert!(config.contains("- jekyll-relative-links"));
     assert!(config.contains("- PORTING_PLAN.md"));
@@ -199,7 +204,8 @@ fn pages_workflow_builds_the_guide_and_api_from_the_same_commit() {
     let workflow = fs::read_to_string(".github/workflows/pages.yml")
         .expect("Pages workflow should be readable");
     for required in [
-        "branches: [main]",
+        "workflow_call:",
+        "ref: ${{ inputs.release_revision || github.sha }}",
         "cargo +1.85.0 test --doc --all-features",
         "cargo +1.85.0 test --test docs_site",
         "cp -R target/doc/. docs/api/",

@@ -1,8 +1,16 @@
 name: Documentation
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      release_revision:
+        description: Clean source commit of the verified crate
+        required: true
+        type: string
+      release_version:
+        description: Exact crate version verified by the release workflow
+        required: true
+        type: string
   workflow_dispatch:
 
 concurrency:
@@ -19,8 +27,12 @@ jobs:
       pages: read
     outputs:
       pages_enabled: ${{ steps.site.outputs.enabled }}
+      current_release: ${{ steps.release.outputs.current }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_revision || github.sha }}
+          persist-credentials: false
 
       - name: Install the minimum supported Rust toolchain
         run: rustup toolchain install 1.85.0 --profile minimal --no-self-update
@@ -61,6 +73,20 @@ jobs:
         with:
           path: ./_site
 
+      - name: Confirm that the release is still current
+        id: release
+        if: inputs.release_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ inputs.release_version }}
+        run: |
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$latest" = "$RELEASE_TAG" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Newer release available::Skipping deployment of $RELEASE_TAG. The latest release is $latest."
+          fi
+
   deploy:
     name: Publish to GitHub Pages
     runs-on: ubuntu-latest
@@ -72,7 +98,10 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    if: github.ref == 'refs/heads/main' && needs.build.outputs.pages_enabled == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.build.outputs.pages_enabled == 'true' &&
+      needs.build.outputs.current_release == 'true'
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5

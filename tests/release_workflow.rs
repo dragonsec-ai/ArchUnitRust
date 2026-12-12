@@ -24,11 +24,13 @@ fn manifest_and_archive_metadata_are_ready_for_crates_io() {
             "publish exclusions are missing {repository_only}"
         );
     }
-    assert!(manifest.contains("homepage = \"https://lukasniessen.github.io/ArchUnitRust/\""));
+    assert!(manifest.contains("homepage = \"https://dragonsec-ai.github.io/ArchUnitRust/\""));
     assert!(
-        manifest.contains(
-            "documentation = \"https://lukasniessen.github.io/ArchUnitRust/api/archunit/\""
-        )
+        !manifest.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "documentation")
+        }),
+        "crates.io should link to the documentation for the selected version on docs.rs"
     );
 
     let license = read("LICENSE");
@@ -80,6 +82,28 @@ fn release_is_tagged_only_after_the_registry_consumer_passes() {
     assert!(workflow.contains("git push origin HEAD:main"));
     assert!(workflow.contains("for attempt in $(seq 1 18)"));
     assert!(workflow.contains("contents: write"));
+}
+
+#[test]
+fn pages_deploy_only_the_latest_verified_release_with_its_source_revision() {
+    let release = read(".github/workflows/release.yml");
+    let pages = read(".github/workflows/pages.yml");
+    let documentation = position(&release, "  documentation:");
+    assert!(position(&release, "            gh release create") < documentation);
+    for (job_output, pages_input) in [("version", "release_version"), ("sha", "release_revision")] {
+        assert!(release[..documentation].contains(&format!(
+            "{job_output}: ${{{{ steps.prepare.outputs.{job_output} }}}}"
+        )));
+        assert!(release[documentation..].contains(&format!(
+            "{pages_input}: ${{{{ needs.publish.outputs.{job_output} }}}}"
+        )));
+    }
+    assert!(release[documentation..].contains("needs: publish"));
+    assert!(release[documentation..].contains("uses: ./.github/workflows/pages.yml"));
+    assert!(!pages.contains("\n  push:"));
+    assert!(pages.contains("if: inputs.release_version != ''"));
+    assert!(pages.contains("releases/latest"));
+    assert!(pages.contains("needs.build.outputs.current_release == 'true'"));
 }
 
 #[test]
