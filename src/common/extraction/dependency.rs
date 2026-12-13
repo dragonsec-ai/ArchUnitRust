@@ -147,6 +147,8 @@ pub struct DependencyReference {
     target: Option<DependencyTarget>,
     kind: ImportKind,
     line: usize,
+    column: usize,
+    written: String,
 }
 
 impl DependencyReference {
@@ -156,14 +158,24 @@ impl DependencyReference {
         target: Option<DependencyTarget>,
         kind: ImportKind,
         line: usize,
+        column: usize,
     ) -> Self {
+        let referenced_path = referenced_path.into();
         Self {
             source: source.into(),
-            referenced_path: referenced_path.into(),
+            written: referenced_path.clone(),
+            referenced_path,
             target,
             kind,
             line,
+            column,
         }
+    }
+
+    /// Replaces the text printed for this reference, which defaults to the referenced path.
+    pub(crate) fn with_written(mut self, written: impl Into<String>) -> Self {
+        self.written = written.into();
+        self
     }
 
     /// Returns the normalized workspace-relative file containing the syntax.
@@ -213,6 +225,22 @@ impl DependencyReference {
     pub const fn line(&self) -> usize {
         self.line
     }
+
+    /// Returns the one-based column, counted in characters, at which the dependency syntax starts.
+    #[must_use]
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+
+    /// Returns the dependency as written in source, such as `pub(crate) use tokio::sync::*`,
+    /// `use crate::db::Pool as P` or `$crate::audit::record`.
+    ///
+    /// Unlike [`Self::referenced_path`], it keeps visibility, globs, renames and `$crate`, so it
+    /// can be found with a text search. Paths keep their segments without generic arguments.
+    #[must_use]
+    pub fn written(&self) -> &str {
+        &self.written
+    }
 }
 
 /// The deterministic result of Rust dependency extraction before graph-edge merging.
@@ -256,6 +284,22 @@ impl DependencyExtraction {
     }
 }
 
+/// Where a reference was written, which limits how its first segment may resolve.
+///
+/// The variants are ordered from the most to the least reliable context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReferenceOrigin {
+    /// Syntax that `syn` parsed as part of the source file.
+    #[default]
+    Source,
+    /// Code read from macro or attribute arguments. A relative path resolves only from the module
+    /// that contains it, never through the crate-root fallback.
+    MacroInput,
+    /// A `macro_rules!` transcriber. Its relative paths resolve wherever the macro is called, so
+    /// only `crate::` and `$crate::` paths and Cargo dependency names are resolved.
+    MacroTemplate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct LogicalModule {
     pub package: String,
@@ -272,9 +316,13 @@ pub(crate) struct RawReference {
     pub leading_colon: bool,
     pub kind: ImportKind,
     pub line: usize,
+    pub column: usize,
     pub binding: Option<String>,
     pub declaration: Option<DeclarationSpan>,
     pub ignored: bool,
+    pub origin: ReferenceOrigin,
+    /// The reference as written, such as `pub(crate) use tokio::sync::*`.
+    pub written: String,
 }
 
 impl RawReference {
@@ -310,6 +358,7 @@ mod tests {
             Some(DependencyTarget::Internal("src/api.rs".to_owned())),
             ImportKind::PathReference,
             4,
+            9,
         );
         let diagnostic = ExtractionDiagnostic::new(
             "src/lib.rs",
@@ -326,6 +375,8 @@ mod tests {
         );
 
         assert_eq!(result.references().len(), 1);
+        assert_eq!(result.references()[0].line(), 4);
+        assert_eq!(result.references()[0].column(), 9);
         assert_eq!(result.diagnostics().len(), 1);
         assert_eq!(result.diagnostics()[0].kind().as_str(), "missing-module");
     }

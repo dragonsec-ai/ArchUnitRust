@@ -3,9 +3,10 @@ use std::{collections::BTreeSet, error::Error, fmt};
 use regex::Regex;
 
 use crate::common::extraction::normalize_identifier;
+use crate::common::fluentapi::{list_phrase, pattern_phrase};
 use crate::common::{
-    Edge, Filter, Graph, MappedEdge, PatternSpec, PatternSyntax, PatternTarget, ProjectedGraph,
-    RegexFactory, RegexFactoryOptions, project_edges,
+    Edge, Filter, Graph, MappedEdge, Pattern, PatternSpec, PatternSyntax, PatternTarget,
+    ProjectedGraph, RegexFactory, RegexFactoryOptions, project_edges,
 };
 
 const SLICE_CAPTURE: &str = "(**)";
@@ -62,6 +63,7 @@ enum SliceLabeler {
 pub struct SliceProjection {
     labeler: SliceLabeler,
     exclusions: Vec<Filter>,
+    selector: Option<Filter>,
 }
 
 impl SliceProjection {
@@ -71,6 +73,36 @@ impl SliceProjection {
         Self {
             labeler: SliceLabeler::Identity,
             exclusions: Vec::new(),
+            selector: None,
+        }
+    }
+
+    /// Returns the slice pattern as written, with its exclusions, for reports.
+    ///
+    /// Identity and file-suffix projections select files without a pattern and return none.
+    pub(crate) fn selectors(&self) -> &[Filter] {
+        self.selector.as_slice()
+    }
+
+    /// Describes the slices this projection defines, such as `slices defined by 'src/(**)/'`.
+    pub(crate) fn subject_phrase(&self) -> String {
+        if let Some(selector) = &self.selector {
+            let syntax = match selector.pattern().syntax() {
+                PatternSyntax::Regex => "regex ",
+                PatternSyntax::Glob | PatternSyntax::Literal => "",
+            };
+            return format!("slices defined by {syntax}{}", pattern_phrase(selector));
+        }
+        match &self.labeler {
+            SliceLabeler::FileSuffix(labels) => {
+                let suffixes = labels
+                    .iter()
+                    .map(|(suffix, label)| format!("'{suffix}' as '{label}'"))
+                    .collect::<Vec<_>>();
+                let suffixes = list_phrase(&suffixes, "and");
+                format!("slices defined by file suffixes {suffixes}")
+            }
+            SliceLabeler::Identity | SliceLabeler::Regex(_) => "slices of single files".to_owned(),
         }
     }
 
@@ -189,6 +221,7 @@ pub fn slice_by_pattern(
     );
     projection_from_regex(
         original,
+        PatternSyntax::Glob,
         &expression,
         compile_exclusions(&specification, PatternSyntax::Glob)?,
     )
@@ -202,6 +235,7 @@ pub fn slice_by_regex(
     let expression = specification.source();
     projection_from_regex(
         expression,
+        PatternSyntax::Regex,
         expression,
         compile_exclusions(&specification, PatternSyntax::Regex)?,
     )
@@ -250,11 +284,13 @@ where
     Ok(SliceProjection {
         labeler: SliceLabeler::FileSuffix(labels),
         exclusions: Vec::new(),
+        selector: None,
     })
 }
 
 fn projection_from_regex(
     input: &str,
+    syntax: PatternSyntax,
     expression: &str,
     exclusions: Vec<Filter>,
 ) -> Result<SliceProjection, SliceProjectionError> {
@@ -272,8 +308,11 @@ fn projection_from_regex(
             "regular expression must contain a slice capture group",
         ));
     }
+    let pattern = Pattern::from_compiled(input, syntax, regex.clone());
+    let selector = Filter::new(pattern, PatternTarget::Path);
     Ok(SliceProjection {
         labeler: SliceLabeler::Regex(regex),
+        selector: Some(selector.with_exclusions(exclusions.clone())),
         exclusions,
     })
 }

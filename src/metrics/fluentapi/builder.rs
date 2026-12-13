@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::common::fluentapi::subject_phrase;
 use crate::{
     common::{
         ArchUnitError, CheckOptions, Filter, PatternError, PatternTarget, ProjectLocator,
@@ -489,6 +490,10 @@ impl DistanceMetricSelection {
         self.query.filters()
     }
 
+    pub(super) const fn metric_name(&self) -> &'static str {
+        self.metric.name()
+    }
+
     pub(super) fn subject_label(&self) -> &'static str {
         "metric components"
     }
@@ -620,6 +625,10 @@ impl LcomMetricSelection {
 
     pub(super) fn filters(&self) -> &[Filter] {
         self.query.filters()
+    }
+
+    pub(super) const fn metric_name(&self) -> &'static str {
+        self.metric.name()
     }
 
     pub(super) fn subject_label(&self) -> &'static str {
@@ -770,6 +779,10 @@ impl MetricSelection {
         self.query.filters()
     }
 
+    pub(super) const fn metric_name(&self) -> &'static str {
+        self.metric.name()
+    }
+
     pub(super) fn subject_label(&self) -> &'static str {
         if matches!(
             self.metric,
@@ -784,6 +797,18 @@ impl MetricSelection {
     pub(super) fn validate_configuration(&self) -> Result<(), ArchUnitError> {
         self.query.validate_configuration()
     }
+}
+
+/// Describes measured subjects with their selectors, such as `types in folder 'src/**'`.
+///
+/// A distance component is one file, so components are described as files, the noun of their
+/// empty test.
+pub(super) fn measured_subjects(subject_label: &str, filters: &[Filter]) -> String {
+    let noun = match subject_label {
+        "metric components" => "files",
+        label => label.strip_prefix("metric ").unwrap_or(label),
+    };
+    subject_phrase(noun, filters)
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -813,6 +838,7 @@ mod tests {
 
     use super::{metrics, metrics_in};
     use crate::{
+        checkable::Checkable,
         common::{ArchUnitError, ProjectLocator},
         metrics::{ArchitecturalZone, CountMetric, DistanceMetric, LcomMetric},
     };
@@ -941,5 +967,20 @@ mod tests {
             query.distance().not_in_zone_of_uselessness().zone(),
             ArchitecturalZone::Uselessness
         );
+    }
+
+    #[test]
+    fn zone_rules_name_their_components_files_like_their_empty_test() {
+        let rule = metrics()
+            .in_folder("src/domain/**")
+            .distance()
+            .not_in_zone_of_pain();
+
+        let sentence = rule
+            .rule_description()
+            .map(|description| description.sentence().to_owned());
+
+        let expected = "files in folder 'src/domain/**' should not be in the zone of pain";
+        assert_eq!(sentence.as_deref(), Some(expected));
     }
 }

@@ -1,14 +1,15 @@
 use std::path::Path;
 
 use crate::checkable::execute_logged_check;
+use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
-    common::{CheckOptions, ProjectLocator, gather_empty_test_violations},
+    common::{CheckOptions, ProjectLocator, RuleDescription, gather_empty_test_violations},
     metrics::{ArchitecturalZone, gather_metric_zone_violations},
     violation::Violation,
 };
 
-use super::{MetricsBuilder, logging::log_measurements};
+use super::{MetricsBuilder, builder::measured_subjects, logging::log_measurements};
 
 /// Executable distance rule that rejects one architectural zone.
 #[derive(Debug, Clone)]
@@ -16,11 +17,24 @@ use super::{MetricsBuilder, logging::log_measurements};
 pub struct MetricZoneCondition {
     query: MetricsBuilder,
     zone: ArchitecturalZone,
+    rationale: RuleRationale,
 }
 
 impl MetricZoneCondition {
     pub(super) const fn new(query: MetricsBuilder, zone: ArchitecturalZone) -> Self {
-        Self { query, zone }
+        Self {
+            query,
+            zone,
+            rationale: RuleRationale::new(),
+        }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the zone rejected by this rule.
@@ -47,6 +61,7 @@ impl MetricZoneCondition {
 impl Checkable for MetricZoneCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("metrics.zone", options, |logger| {
+            self.rationale.validate()?;
             logger.log_progress("calculating component distance values")?;
             let infos = self.query.distance_infos_with(options)?;
             logger.log_progress(format!("metric components={}", infos.len()))?;
@@ -74,5 +89,15 @@ impl Checkable for MetricZoneCondition {
                 .map(Violation::from)
                 .collect())
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subjects = measured_subjects("metric components", self.query.filters());
+        let zone = self.zone.name();
+        let sentence = format!("{subjects} should not be in the zone of {zone}");
+        let description = RuleDescription::new(sentence)
+            .with_filters(self.query.filters())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }

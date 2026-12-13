@@ -1,11 +1,12 @@
 use std::{fmt, sync::Arc};
 
 use crate::checkable::execute_logged_check;
+use crate::common::fluentapi::{RuleRationale, mood, subject_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, UserError,
-        extract_graph_with_options, locate_project_from,
+        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, RuleDescription,
+        UserError, extract_graph_with_options, locate_project_from,
     },
     files::{
         FileInfo, FilePredicate, MatchPatternFileConditionBuilder, gather_custom_file_violations,
@@ -23,6 +24,7 @@ pub struct CustomFileCondition {
     condition: MatchPatternFileConditionBuilder,
     predicate: Arc<FilePredicate>,
     message: String,
+    rationale: RuleRationale,
 }
 
 impl CustomFileCondition {
@@ -38,7 +40,16 @@ impl CustomFileCondition {
             condition,
             predicate: Arc::new(predicate),
             message: message.into(),
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the selected scope and mood carried into this terminal.
@@ -88,6 +99,7 @@ impl fmt::Debug for CustomFileCondition {
             .debug_struct("CustomFileCondition")
             .field("condition", &self.condition)
             .field("message", &self.message)
+            .field("rationale", &self.rationale)
             .finish_non_exhaustive()
     }
 }
@@ -95,6 +107,7 @@ impl fmt::Debug for CustomFileCondition {
 impl Checkable for CustomFileCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("files.custom-predicate", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = self.selector_error() {
                 return Err(ArchUnitError::from(UserError::with_source(
                     "the file scope contains an invalid selector",
@@ -131,6 +144,17 @@ impl Checkable for CustomFileCondition {
                 self.is_negated(),
             ))
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subject = subject_phrase("files", self.filters());
+        let expectation = mood(self.is_negated());
+        let message = self.message.trim();
+        let sentence = format!("{subject} {expectation} adhere to '{message}'");
+        let description = RuleDescription::new(sentence)
+            .with_filters(self.filters())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }
 

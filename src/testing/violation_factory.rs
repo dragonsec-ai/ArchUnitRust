@@ -1,18 +1,20 @@
 use crate::{
-    common::{EmptyTestViolation, ProjectedEdge},
+    common::{Edge, EmptyTestViolation, Filter},
     files::{
         CustomFileViolation, CycleViolation, ExternalModuleDependencyViolation,
         FileDependencyViolation, FilePatternViolation,
     },
     layers::{LayerDependencyRule, LayerDependencyViolation},
     metrics::{
-        CustomMetricViolation, MetricPredicateViolation, MetricThresholdViolation,
+        CustomMetricViolation, MetricPredicateViolation, MetricSubject, MetricThresholdViolation,
         MetricZoneViolation,
     },
     slices::{SliceDependencyRule, SliceDependencyViolation},
     testing::TestViolation,
     violation::Violation,
 };
+
+const EMPTY_TEST_OPT_OUT: &str = "If the selection is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true).";
 
 /// The sole mapping from structured violation data to human-readable prose.
 #[derive(Debug, Clone, Copy, Default)]
@@ -42,30 +44,48 @@ impl ViolationFactory {
 }
 
 fn format_empty_test(violation: &EmptyTestViolation) -> TestViolation {
-    let mood = if violation.is_negated {
-        "negated"
+    let (singular, plural) = if violation.subject.ends_with("types") {
+        ("type", "types")
     } else {
-        "positive"
+        ("file", "files")
     };
-    let scope = if violation.selectors.is_empty() {
-        "without explicit selectors".to_owned()
+    let message = if violation.selectors.is_empty() {
+        format!("Empty test: this rule found no {plural} to check, so it checks nothing.")
     } else {
+        let conjunction = if violation.alternative_selectors {
+            " or "
+        } else {
+            " and "
+        };
+        let patterns = violation
+            .selectors
+            .iter()
+            .map(selector_patterns)
+            .collect::<Vec<_>>()
+            .join(conjunction);
         format!(
-            "with selectors: {}",
-            violation
-                .selectors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" AND ")
+            "Empty test: no {singular} matches {patterns} (the {plural} this rule checks), so it checks nothing."
         )
     };
-    let details = format!(
-        "The {mood} {} rule selected no subjects {scope}. Verify the selectors or explicitly use CheckOptions::new().with_allow_empty_tests(true) for an intentional empty scope.",
-        violation.subject
-    );
+    let details = [
+        format!(
+            "This check is deliberate: a rule that selects no {plural} always passes and protects nothing."
+        ),
+        format!("Usually the pattern has a typo, or the {plural} were moved or renamed."),
+        EMPTY_TEST_OPT_OUT.to_owned(),
+    ];
 
-    TestViolation::new("Empty test violation", details)
+    TestViolation::new(message, details.join("\n"))
+}
+
+/// Quotes a selector's pattern and its exclusions as written.
+fn selector_patterns(selector: &Filter) -> String {
+    let mut patterns = format!("'{}'", selector.pattern().source());
+    for exclusion in selector.exclusions() {
+        patterns.push_str(" except ");
+        patterns.push_str(&selector_patterns(exclusion));
+    }
+    patterns
 }
 
 fn format_file_pattern(violation: &FilePatternViolation) -> TestViolation {
@@ -81,11 +101,11 @@ fn format_file_pattern(violation: &FilePatternViolation) -> TestViolation {
     );
 
     TestViolation::new(
-        "File pattern violation",
         format!(
             "File '{}' {relationship} {requirement}.",
             violation.projected_node.label
         ),
+        "",
     )
 }
 
@@ -103,10 +123,7 @@ fn format_file_dependency(violation: &FileDependencyViolation) -> TestViolation 
         )
     };
 
-    TestViolation::new(
-        "File dependency violation",
-        format!("{relationship}{}", evidence_suffix(edge)),
-    )
+    TestViolation::new(relationship, reference_lines(&edge.cumulated_edges))
 }
 
 fn format_external_module_dependency(
@@ -125,28 +142,18 @@ fn format_external_module_dependency(
         )
     };
 
-    TestViolation::new(
-        "External module dependency violation",
-        format!("{relationship}{}", evidence_suffix(edge)),
-    )
+    TestViolation::new(relationship, reference_lines(&edge.cumulated_edges))
 }
 
 fn format_cycle(violation: &CycleViolation) -> TestViolation {
-    let evidence = violation
+    let edges = violation
         .cycle
         .iter()
-        .flat_map(|edge| edge.cumulated_edges.iter())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let evidence = if evidence.is_empty() {
-        String::new()
-    } else {
-        format!(" Evidence: {}.", evidence.join("; "))
-    };
+        .flat_map(|edge| edge.cumulated_edges.iter());
 
     TestViolation::new(
-        "Circular dependency detected",
-        format!("Cycle: {}.{evidence}", violation.path.join(" -> ")),
+        format!("Cycle: {}.", violation.path.join(" -> ")),
+        reference_lines(edges),
     )
 }
 
@@ -164,11 +171,9 @@ fn format_custom_file(violation: &CustomFileViolation) -> TestViolation {
     };
 
     TestViolation::new(
-        "Custom file condition violation",
+        format!("File '{}' {relationship} '{}'.", file.path, violation.message),
         format!(
-            "File '{}' {relationship} '{}'. Source facts: name '{}', extension '{}', directory '{}', {} non-blank {line_word}.",
-            file.path,
-            violation.message,
+            "Source facts: name '{}', extension '{}', directory '{}', {} non-blank {line_word}.",
             file.name,
             file.extension,
             file.directory,
@@ -188,16 +193,10 @@ fn format_layer_dependency(violation: &LayerDependencyViolation) -> TestViolatio
             violation.source_layer, violation.target_layer
         ),
     };
-    let edge = &violation.dependency;
 
     TestViolation::new(
-        "Layer dependency violation",
-        format!(
-            "{relationship} File dependency: '{}' -> '{}'.{}",
-            edge.source_label,
-            edge.target_label,
-            evidence_suffix(edge)
-        ),
+        relationship,
+        reference_lines(&violation.dependency.cumulated_edges),
     )
 }
 
@@ -218,76 +217,93 @@ fn format_slice_dependency(violation: &SliceDependencyViolation) -> TestViolatio
     };
 
     TestViolation::new(
-        "Slice dependency violation",
-        format!("{relationship}{}", evidence_suffix(&violation.dependency)),
+        relationship,
+        reference_lines(&violation.dependency.cumulated_edges),
     )
 }
 
 fn format_metric_zone(violation: &MetricZoneViolation) -> TestViolation {
     TestViolation::new(
-        "Metric zone violation",
         format!(
-            "Component '{}' is in the zone of {} (abstractness {:.3}, instability {:.3}).",
+            "File '{}' is in the zone of {} (abstractness {:.3}, instability {:.3}).",
             violation.distance_info.identifier(),
             violation.zone,
             violation.abstractness,
             violation.instability
         ),
+        "",
     )
 }
 
 fn format_custom_metric(violation: &CustomMetricViolation) -> TestViolation {
     TestViolation::new(
-        "Custom metric violation",
         format!(
-            "Type '{}' failed custom metric '{}': {} (value {}).",
+            "Type '{}' in {} failed custom metric '{}': {} (value {}).",
             violation.type_info.name(),
+            violation.type_info.file_path(),
             violation.metric_name,
             violation.description,
             violation.value
         ),
+        "",
     )
 }
 
 fn format_metric_threshold(violation: &MetricThresholdViolation) -> TestViolation {
     TestViolation::new(
-        "Metric threshold violation",
         format!(
-            "Metric '{}' for '{}' was {}; expected {} {}.",
+            "Metric '{}' for {} was {}; expected {} {}.",
             violation.metric_name,
-            violation.identifier(),
+            metric_subject(&violation.subject),
             violation.value,
             violation.comparison,
             violation.threshold
         ),
+        "",
     )
 }
 
 fn format_metric_predicate(violation: &MetricPredicateViolation) -> TestViolation {
     TestViolation::new(
-        "Metric predicate violation",
         format!(
-            "Metric '{}' for '{}' with value {} did not satisfy the custom predicate.",
+            "Metric '{}' for {} with value {} did not satisfy the custom predicate.",
             violation.metric_name,
-            violation.identifier(),
+            metric_subject(&violation.subject),
             violation.value
         ),
+        "",
     )
 }
 
-fn evidence_suffix(edge: &ProjectedEdge) -> String {
-    if edge.cumulated_edges.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Evidence: {}.",
-            edge.cumulated_edges
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
+/// Names a measured subject; types also name the file that declares them.
+fn metric_subject(subject: &MetricSubject) -> String {
+    match subject {
+        MetricSubject::Type(type_info) => {
+            format!("'{}' in {}", type_info.name(), type_info.file_path())
+        }
+        MetricSubject::File(_) | MetricSubject::Distance(_) => {
+            format!("'{}'", subject.identifier())
+        }
     }
+}
+
+/// Lists one line per written reference: `path:line:column -> target   reference`.
+///
+/// Edges without source positions are listed once as `source -> target`.
+fn reference_lines<'a>(edges: impl IntoIterator<Item = &'a Edge>) -> String {
+    let mut lines = Vec::new();
+    for edge in edges {
+        if edge.locations.is_empty() {
+            lines.push(format!("{} -> {}", edge.source, edge.target));
+        }
+        for location in &edge.locations {
+            lines.push(format!(
+                "{}:{}:{} -> {}   {}",
+                edge.source, location.line, location.column, edge.target, location.written
+            ));
+        }
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -296,8 +312,8 @@ mod tests {
 
     use crate::{
         common::{
-            Edge, EmptyTestViolation, Graph, ImportKind, ProjectedEdge, RegexFactory,
-            project_to_nodes,
+            DependencyLocation, Edge, EmptyTestViolation, Graph, ImportKind, ProjectedEdge,
+            RegexFactory, pattern, project_to_nodes,
         },
         files::{
             CustomFileViolation, CycleViolation, ExternalModuleDependencyViolation,
@@ -313,6 +329,7 @@ mod tests {
     };
 
     use super::ViolationFactory;
+    use crate::testing::TestViolation;
 
     fn projected(source: &str, target: &str, external: bool) -> ProjectedEdge {
         ProjectedEdge::new(
@@ -327,21 +344,85 @@ mod tests {
         )
     }
 
+    fn located(
+        source: &str,
+        target: &str,
+        locations: &[(usize, usize, ImportKind, &str)],
+    ) -> Edge {
+        let kinds = locations.iter().map(|location| location.2);
+        let locations = locations.iter().map(|(line, column, kind, path)| {
+            DependencyLocation::new(*line, *column, *kind, *path)
+        });
+        Edge::new(source, target, false, kinds)
+            .with_locations(locations)
+    }
+
     #[test]
-    fn formats_empty_scope_with_mood_selectors_and_actionable_opt_out() {
-        let selector = RegexFactory::default()
-            .path_matcher("missing/**")
+    fn formats_empty_scope_with_patterns_as_written_and_the_opt_out() {
+        let factory = RegexFactory::default();
+        let folder = factory
+            .folder_matcher(pattern("src/uii/**").except("src/uii/legacy.rs"))
             .expect("fixture selector should compile");
-        let violation =
-            Violation::from(EmptyTestViolation::new_with_mood("files", [selector], true));
+        let name = factory
+            .filename_matcher("*.rs")
+            .expect("fixture selector should compile");
+        let violation = Violation::from(EmptyTestViolation::new_with_mood(
+            "files",
+            [folder, name],
+            true,
+        ));
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Empty test violation");
+        assert_eq!(
+            formatted.message,
+            "Empty test: no file matches 'src/uii/**' except 'src/uii/legacy.rs' and '*.rs' (the files this rule checks), so it checks nothing."
+        );
         assert_eq!(
             formatted.details,
-            "The negated files rule selected no subjects with selectors: path matches \"missing/**\". Verify the selectors or explicitly use CheckOptions::new().with_allow_empty_tests(true) for an intentional empty scope."
+            "This check is deliberate: a rule that selects no files always passes and protects nothing.\nUsually the pattern has a typo, or the files were moved or renamed.\nIf the selection is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true)."
         );
+    }
+
+    #[test]
+    fn joins_the_alternative_patterns_of_a_layer_with_or() {
+        let factory = RegexFactory::default();
+        let path = factory
+            .path_matcher("src/apii/**")
+            .expect("fixture selector should compile");
+        let folder = factory
+            .folder_matcher("src/rest")
+            .expect("fixture selector should compile");
+        let empty = EmptyTestViolation::new("layer 'api'", [path, folder]);
+        let violation = Violation::from(empty.with_alternative_selectors());
+
+        assert_eq!(
+            ViolationFactory::from_violation(&violation).message,
+            "Empty test: no file matches 'src/apii/**' or 'src/rest' (the files this rule checks), so it checks nothing."
+        );
+    }
+
+    #[test]
+    fn formats_empty_scope_without_selectors_and_for_types() {
+        let unselected = Violation::from(EmptyTestViolation::new("slices", []));
+        let selector = RegexFactory::default()
+            .type_name_matcher("*Service")
+            .expect("fixture selector should compile");
+        let types = Violation::from(EmptyTestViolation::new("metric types", [selector]));
+
+        let unselected = ViolationFactory::from_violation(&unselected);
+        let types = ViolationFactory::from_violation(&types);
+
+        assert_eq!(
+            unselected.message,
+            "Empty test: this rule found no files to check, so it checks nothing."
+        );
+        assert_eq!(
+            types.message,
+            "Empty test: no type matches '*Service' (the types this rule checks), so it checks nothing."
+        );
+        let type_details = "This check is deliberate: a rule that selects no types always passes and protects nothing.\nUsually the pattern has a typo, or the types were moved or renamed.\n";
+        assert!(types.details.starts_with(type_details));
     }
 
     #[test]
@@ -361,19 +442,30 @@ mod tests {
         let negated = Violation::from(FilePatternViolation::new(filter, node, true));
 
         assert_eq!(
-            ViolationFactory::from_violation(&positive).details,
-            "File 'src/api.rs' does not match the required filename pattern \"*_service.rs\"."
+            ViolationFactory::from_violation(&positive),
+            TestViolation::new(
+                "File 'src/api.rs' does not match the required filename pattern \"*_service.rs\".",
+                "",
+            )
         );
         assert_eq!(
-            ViolationFactory::from_violation(&negated).details,
+            ViolationFactory::from_violation(&negated).message,
             "File 'src/api.rs' matches the forbidden filename pattern \"*_service.rs\"."
         );
     }
 
     #[test]
-    fn formats_internal_and_external_dependencies_with_raw_rust_evidence() {
+    fn formats_internal_and_external_dependencies_with_one_line_per_reference() {
+        let internal_edge = located(
+            "src/api.rs",
+            "src/db.rs",
+            &[
+                (3, 5, ImportKind::Use, "use crate::db::query"),
+                (9, 13, ImportKind::PathReference, "crate::db::Pool"),
+            ],
+        );
         let internal = Violation::from(FileDependencyViolation::new(
-            projected("src/api.rs", "src/db.rs", false),
+            ProjectedEdge::new("src/api.rs", "src/db.rs", [internal_edge]),
             true,
         ));
         let external = Violation::from(ExternalModuleDependencyViolation::new(
@@ -382,27 +474,67 @@ mod tests {
         ));
 
         assert_eq!(
-            ViolationFactory::from_violation(&internal).details,
-            "File 'src/api.rs' depends on forbidden file 'src/db.rs'. Evidence: src/api.rs -> src/db.rs [use, path_reference]."
+            ViolationFactory::from_violation(&internal),
+            TestViolation::new(
+                "File 'src/api.rs' depends on forbidden file 'src/db.rs'.",
+                "src/api.rs:3:5 -> src/db.rs   use crate::db::query\nsrc/api.rs:9:13 -> src/db.rs   crate::db::Pool",
+            )
         );
         assert_eq!(
-            ViolationFactory::from_violation(&external).details,
-            "File 'src/api.rs' depends on external module 'tokio', which is outside the allowlist. Evidence: src/api.rs -> tokio (external) [use, path_reference]."
+            ViolationFactory::from_violation(&external),
+            TestViolation::new(
+                "File 'src/api.rs' depends on external module 'tokio', which is outside the allowlist.",
+                "src/api.rs -> tokio",
+            )
         );
     }
 
     #[test]
-    fn formats_cycle_path_and_every_raw_dependency() {
-        let first = projected("src/api.rs", "src/domain.rs", false);
+    fn prints_each_reference_as_it_is_written_in_source() {
+        let edge = located(
+            "src/lib.rs",
+            "src/db.rs",
+            &[
+                (1, 1, ImportKind::Mod, "pub(crate) mod db"),
+                (2, 1, ImportKind::PubUse, "pub(crate) use crate::db::*"),
+                (3, 1, ImportKind::ExternCrate, "extern crate self as shop"),
+                (4, 5, ImportKind::MacroReference, "$crate::db::query"),
+            ],
+        );
+        let violation = Violation::from(FileDependencyViolation::new(
+            ProjectedEdge::new("src/lib.rs", "src/db.rs", [edge]),
+            false,
+        ));
+
+        assert_eq!(
+            ViolationFactory::from_violation(&violation).details,
+            "src/lib.rs:1:1 -> src/db.rs   pub(crate) mod db\nsrc/lib.rs:2:1 -> src/db.rs   pub(crate) use crate::db::*\nsrc/lib.rs:3:1 -> src/db.rs   extern crate self as shop\nsrc/lib.rs:4:5 -> src/db.rs   $crate::db::query"
+        );
+    }
+
+    #[test]
+    fn formats_cycle_path_and_every_reference_of_every_edge() {
+        let first = ProjectedEdge::new(
+            "src/api.rs",
+            "src/domain.rs",
+            [located(
+                "src/api.rs",
+                "src/domain.rs",
+                &[(1, 1, ImportKind::Use, "use crate::domain::Order")],
+            )],
+        );
         let second = projected("src/domain.rs", "src/api.rs", false);
         let violation = Violation::from(CycleViolation::new([first, second]));
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Circular dependency detected");
+        assert_eq!(
+            formatted.message,
+            "Cycle: src/api.rs -> src/domain.rs -> src/api.rs."
+        );
         assert_eq!(
             formatted.details,
-            "Cycle: src/api.rs -> src/domain.rs -> src/api.rs. Evidence: src/api.rs -> src/domain.rs [use, path_reference]; src/domain.rs -> src/api.rs [use, path_reference]."
+            "src/api.rs:1:1 -> src/domain.rs   use crate::domain::Order\nsrc/domain.rs -> src/api.rs"
         );
     }
 
@@ -417,10 +549,13 @@ mod tests {
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Custom file condition violation");
+        assert_eq!(
+            formatted.message,
+            "File 'src/api.rs' matched the forbidden custom predicate 'contain no public functions'."
+        );
         assert_eq!(
             formatted.details,
-            "File 'src/api.rs' matched the forbidden custom predicate 'contain no public functions'. Source facts: name 'api', extension '.rs', directory 'src', 1 non-blank line."
+            "Source facts: name 'api', extension '.rs', directory 'src', 1 non-blank line."
         );
     }
 
@@ -441,12 +576,15 @@ mod tests {
         ));
 
         assert_eq!(
-            ViolationFactory::from_violation(&allowed).details,
-            "Layer 'api' depends on layer 'database', which is outside its allowed layer set. File dependency: 'src/api.rs' -> 'src/db.rs'. Evidence: src/api.rs -> src/db.rs [use, path_reference]."
+            ViolationFactory::from_violation(&allowed),
+            TestViolation::new(
+                "Layer 'api' depends on layer 'database', which is outside its allowed layer set.",
+                "src/api.rs -> src/db.rs",
+            )
         );
         assert_eq!(
-            ViolationFactory::from_violation(&forbidden).details,
-            "Layer 'api' depends on forbidden layer 'database'. File dependency: 'src/api.rs' -> 'src/db.rs'. Evidence: src/api.rs -> src/db.rs [use, path_reference]."
+            ViolationFactory::from_violation(&forbidden).message,
+            "Layer 'api' depends on forbidden layer 'database'."
         );
     }
 
@@ -462,13 +600,16 @@ mod tests {
         ));
 
         assert_eq!(
-            ViolationFactory::from_violation(&violation).details,
-            "Slice 'api' depends on forbidden slice 'database'. Evidence: src/api.rs -> src/db.rs [use, path_reference]."
+            ViolationFactory::from_violation(&violation),
+            TestViolation::new(
+                "Slice 'api' depends on forbidden slice 'database'.",
+                "src/api.rs -> src/db.rs",
+            )
         );
     }
 
     #[test]
-    fn formats_metric_zone_with_component_and_coordinates() {
+    fn formats_metric_zone_with_file_and_coordinates() {
         let metrics = ProjectMetricsInfo::from_files(
             PathBuf::from("fixture"),
             vec![
@@ -487,11 +628,11 @@ mod tests {
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Metric zone violation");
         assert_eq!(
-            formatted.details,
-            "Component 'src/stable.rs' is in the zone of pain (abstractness 0.000, instability 0.000)."
+            formatted.message,
+            "File 'src/stable.rs' is in the zone of pain (abstractness 0.000, instability 0.000)."
         );
+        assert!(formatted.details.is_empty());
     }
 
     #[test]
@@ -511,10 +652,9 @@ mod tests {
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Custom metric violation");
         assert_eq!(
-            formatted.details,
-            "Type 'Service' failed custom metric 'field_count': must have no more than zero fields (value 1)."
+            formatted.message,
+            "Type 'Service' in src/service.rs failed custom metric 'field_count': must have no more than zero fields (value 1)."
         );
     }
 
@@ -536,10 +676,9 @@ mod tests {
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Metric threshold violation");
         assert_eq!(
-            formatted.details,
-            "Metric 'method_count' for 'Service' was 4; expected below 4."
+            formatted.message,
+            "Metric 'method_count' for 'Service' in src/service.rs was 4; expected below 4."
         );
     }
 
@@ -559,10 +698,9 @@ mod tests {
 
         let formatted = ViolationFactory::from_violation(&violation);
 
-        assert_eq!(formatted.message, "Metric predicate violation");
         assert_eq!(
-            formatted.details,
-            "Metric 'method_count' for 'Service' with value 4 did not satisfy the custom predicate."
+            formatted.message,
+            "Metric 'method_count' for 'Service' in src/service.rs with value 4 did not satisfy the custom predicate."
         );
     }
 }

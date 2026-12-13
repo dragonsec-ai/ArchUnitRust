@@ -2,9 +2,9 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TestViolation {
-    /// The short violation category or custom requirement.
+    /// The one-line statement of what is wrong, printed next to the violation number.
     pub message: String,
-    /// The evidence and relationship that explain the failure.
+    /// Further lines, such as one line per offending reference, or empty when there are none.
     pub details: String,
 }
 

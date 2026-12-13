@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::checkable::{execute_logged_check, finish_dependency_check};
+use crate::common::fluentapi::{RuleRationale, filter_phrase, list_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, PatternError, ProjectLocator, UserError,
+        ArchUnitError, CheckOptions, PatternError, ProjectLocator, RuleDescription, UserError,
         extract_graph_with_options, gather_empty_test_violations, locate_project_from,
         per_internal_edge, project_edges, project_to_nodes,
     },
@@ -67,6 +68,7 @@ pub struct LayeredArchitecture {
     allowed_dependencies: BTreeMap<String, BTreeSet<String>>,
     forbidden_dependencies: BTreeMap<String, BTreeSet<String>>,
     configuration_error: Option<LayerConfigurationError>,
+    rationale: RuleRationale,
 }
 
 impl LayeredArchitecture {
@@ -77,7 +79,17 @@ impl LayeredArchitecture {
             allowed_dependencies: BTreeMap::new(),
             forbidden_dependencies: BTreeMap::new(),
             configuration_error: None,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error. Layers and
+    /// policies added after `because` keep the reason.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Enters the definition stage for `name`.
@@ -236,11 +248,49 @@ impl LayeredArchitecture {
             .map(String::as_str)
             .collect()
     }
+
+    /// Phrases every policy in layer declaration order, such as `'ui' may not depend on 'db'`.
+    fn policy_phrases(&self) -> Vec<String> {
+        let mut phrases = Vec::new();
+        for definition in &self.layer_definitions {
+            let name = &definition.name;
+            if let Some(targets) = self.allowed_dependencies.get(name) {
+                let phrase = if targets.is_empty() {
+                    format!("'{name}' may not depend on other layers")
+                } else {
+                    let targets = list_phrase(&quoted_names(targets), "and");
+                    format!("'{name}' may only depend on {targets}")
+                };
+                phrases.push(phrase);
+            }
+            if let Some(targets) = self.forbidden_dependencies.get(name) {
+                let targets = list_phrase(&quoted_names(targets), "or");
+                phrases.push(format!("'{name}' may not depend on {targets}"));
+            }
+        }
+        phrases
+    }
+}
+
+/// Names one layer with its selectors, such as `'ui' (in folder 'src/ui/**')`.
+fn definition_phrase(definition: &LayerDefinition) -> String {
+    let selectors = definition
+        .filters
+        .iter()
+        .map(filter_phrase)
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!("'{}' ({selectors})", definition.name)
+}
+
+fn quoted_names(names: &BTreeSet<String>) -> Vec<String> {
+    names.iter().map(|name| format!("'{name}'")).collect()
 }
 
 impl Checkable for LayeredArchitecture {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("layers.dependencies", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = &self.configuration_error {
                 return Err(error.to_archunit_error());
             }
@@ -268,6 +318,7 @@ impl Checkable for LayeredArchitecture {
                         selected.len()
                     ))?;
                     logger.log_subjects(source_layer, selected.iter().map(|node| &node.label))?;
+                    // A file belongs to a layer when it matches any one of the layer's patterns.
                     violations.extend(
                         gather_empty_test_violations(
                             &selected,
@@ -277,7 +328,7 @@ impl Checkable for LayeredArchitecture {
                             options.allows_empty_tests(),
                         )
                         .into_iter()
-                        .map(Violation::from),
+                        .map(|violation| Violation::from(violation.with_alternative_selectors())),
                     );
                 }
             }
@@ -300,6 +351,28 @@ impl Checkable for LayeredArchitecture {
                     .is_some_and(|layer| policy_source_layers.contains(layer.name.as_str()))
             })
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let definitions = self
+            .layer_definitions
+            .iter()
+            .map(definition_phrase)
+            .collect::<Vec<_>>();
+        let mut sentence = format!("layers {}", list_phrase(&definitions, "and"));
+        let policies = self.policy_phrases();
+        if !policies.is_empty() {
+            sentence.push_str(", where ");
+            sentence.push_str(&policies.join("; "));
+        }
+        let filters = self
+            .layer_definitions
+            .iter()
+            .flat_map(|definition| &definition.filters);
+        let description = RuleDescription::new(sentence)
+            .with_filters(filters)
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }
 

@@ -4,6 +4,9 @@ use syn::UseTree;
 pub(crate) struct FlattenedUse {
     pub segments: Vec<String>,
     pub binding: Option<String>,
+    /// The imported path as written, with its glob or rename, such as `crate::db::*` or
+    /// `crate::db::Pool as P`. A `self` import is written as its parent path.
+    pub written: String,
 }
 
 pub(crate) fn flatten_use_tree(tree: &UseTree) -> Vec<FlattenedUse> {
@@ -24,6 +27,7 @@ fn flatten(tree: &UseTree, prefix: Vec<String>, flattened: &mut Vec<FlattenedUse
                 let binding = prefix.last().cloned();
                 if !prefix.is_empty() {
                     flattened.push(FlattenedUse {
+                        written: prefix.join("::"),
                         segments: prefix,
                         binding,
                     });
@@ -33,6 +37,7 @@ fn flatten(tree: &UseTree, prefix: Vec<String>, flattened: &mut Vec<FlattenedUse
                 let mut segments = prefix;
                 segments.push(binding.clone());
                 flattened.push(FlattenedUse {
+                    written: segments.join("::"),
                     segments,
                     binding: Some(binding),
                 });
@@ -45,6 +50,7 @@ fn flatten(tree: &UseTree, prefix: Vec<String>, flattened: &mut Vec<FlattenedUse
             }
             if !segments.is_empty() {
                 flattened.push(FlattenedUse {
+                    written: format!("{} as {}", segments.join("::"), rename.rename),
                     segments,
                     binding: Some(rename.rename.to_string()),
                 });
@@ -53,6 +59,7 @@ fn flatten(tree: &UseTree, prefix: Vec<String>, flattened: &mut Vec<FlattenedUse
         UseTree::Glob(_) => {
             if !prefix.is_empty() {
                 flattened.push(FlattenedUse {
+                    written: format!("{}::*", prefix.join("::")),
                     segments: prefix,
                     binding: None,
                 });
@@ -85,6 +92,7 @@ mod tests {
                 FlattenedUse {
                     segments: vec!["crate".to_owned(), "api".to_owned()],
                     binding: Some("public_api".to_owned()),
+                    written: "crate::api as public_api".to_owned(),
                 },
                 FlattenedUse {
                     segments: vec![
@@ -94,10 +102,12 @@ mod tests {
                         "User".to_owned(),
                     ],
                     binding: Some("User".to_owned()),
+                    written: "crate::api::model::User".to_owned(),
                 },
                 FlattenedUse {
                     segments: vec!["crate".to_owned(), "api".to_owned(), "model".to_owned(),],
                     binding: None,
+                    written: "crate::api::model::*".to_owned(),
                 },
             ]
         );
@@ -114,6 +124,7 @@ mod tests {
                     "HashMap".to_owned(),
                 ],
                 binding: Some("HashMap".to_owned()),
+                written: "std::collections::HashMap".to_owned(),
             }]
         );
     }

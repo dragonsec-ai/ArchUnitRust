@@ -49,6 +49,7 @@ pub struct Pattern {
     source: String,
     syntax: PatternSyntax,
     regex: Regex,
+    case_insensitive: bool,
 }
 
 impl Pattern {
@@ -132,6 +133,29 @@ impl Pattern {
         self.regex.is_match(&normalize_separators(candidate))
     }
 
+    /// Returns the compiled regular expression for failure reports.
+    ///
+    /// Case-insensitive matching is configured on the compiled matcher, so it is shown as the
+    /// equivalent inline `(?i)` flag.
+    pub(crate) fn display_regex(&self) -> String {
+        if self.case_insensitive {
+            format!("(?i){}", self.regex.as_str())
+        } else {
+            self.regex.as_str().to_owned()
+        }
+    }
+
+    /// Wraps a regular expression that another pattern syntax, such as a slice capture, was
+    /// compiled to, so that reports can show it like any other pattern.
+    pub(crate) fn from_compiled(source: &str, syntax: PatternSyntax, regex: Regex) -> Self {
+        Self {
+            source: source.to_owned(),
+            syntax,
+            regex,
+            case_insensitive: false,
+        }
+    }
+
     /// Replaces this pattern's match in a normalized candidate.
     ///
     /// Rust `regex` replacement syntax is supported, including `$1` and `${name}` captures. Because
@@ -159,6 +183,7 @@ impl Pattern {
             source: source.to_owned(),
             syntax,
             regex,
+            case_insensitive: options.case_insensitive,
         })
     }
 }
@@ -422,6 +447,28 @@ mod tests {
 
         assert!(!strict.matches("src/api/handler.rs"));
         assert!(insensitive.matches("src/api/handler.rs"));
+    }
+
+    #[test]
+    fn displays_the_compiled_regex_with_an_equivalent_case_flag() {
+        let strict = Pattern::glob("src/ui/**").expect("fixture glob should compile");
+        let insensitive =
+            Pattern::glob_with("src/UI/**", PatternOptions::new().case_insensitive(true))
+                .expect("fixture glob should compile");
+
+        assert_eq!(strict.display_regex(), r"\A(?:src/ui(?:/.*)?)\z");
+        assert_eq!(insensitive.display_regex(), r"(?i)\A(?:src/UI(?:/.*)?)\z");
+        for pattern in [&strict, &insensitive] {
+            let displayed =
+                regex::Regex::new(&pattern.display_regex()).expect("displayed regex compiles");
+            for candidate in ["src/ui", "src/ui/a.rs", "src/UI/b/c.rs", "src/uix", "lib/src/ui"] {
+                assert_eq!(
+                    displayed.is_match(candidate),
+                    pattern.matches(candidate),
+                    "{candidate}"
+                );
+            }
+        }
     }
 
     #[test]

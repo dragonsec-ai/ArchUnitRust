@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Adjacency;
 
 /// Finds strongly connected components in one induced directed subgraph.
+///
+/// The depth-first search keeps its own stack of frames, so a dependency chain of any length
+/// cannot overflow the thread stack.
 pub(super) fn tarjan_scc(
     adjacency: &Adjacency,
     vertices: impl IntoIterator<Item = usize>,
@@ -10,6 +13,12 @@ pub(super) fn tarjan_scc(
     let vertices = vertices.into_iter().collect::<BTreeSet<_>>();
     let mut search = TarjanSearch::new(adjacency, vertices);
     search.run()
+}
+
+/// One vertex on the depth-first path and the neighbours it has not inspected yet.
+struct Frame {
+    vertex: usize,
+    neighbours: std::vec::IntoIter<usize>,
 }
 
 struct TarjanSearch<'a> {
@@ -47,36 +56,43 @@ impl<'a> TarjanSearch<'a> {
         std::mem::take(&mut self.components)
     }
 
-    fn visit(&mut self, vertex: usize) {
-        self.index_vertex(vertex);
+    fn visit(&mut self, root: usize) {
+        let mut frames = vec![self.enter(root)];
 
-        for neighbour in self.neighbours(vertex) {
-            self.inspect_neighbour(vertex, neighbour);
-        }
+        while let Some(frame) = frames.last_mut() {
+            let vertex = frame.vertex;
+            if let Some(neighbour) = frame.neighbours.next() {
+                if !self.indices.contains_key(&neighbour) {
+                    frames.push(self.enter(neighbour));
+                } else if self.on_stack.contains(&neighbour) {
+                    if let Some(neighbour_index) = self.indices.get(&neighbour).copied() {
+                        self.lower_lowlink(vertex, neighbour_index);
+                    }
+                }
+                continue;
+            }
 
-        if self.lowlinks.get(&vertex) == self.indices.get(&vertex) {
-            self.extract_component(vertex);
+            frames.pop();
+            if self.lowlinks.get(&vertex) == self.indices.get(&vertex) {
+                self.extract_component(vertex);
+            }
+            if let Some(parent) = frames.last() {
+                if let Some(lowlink) = self.lowlinks.get(&vertex).copied() {
+                    self.lower_lowlink(parent.vertex, lowlink);
+                }
+            }
         }
     }
 
-    fn index_vertex(&mut self, vertex: usize) {
+    fn enter(&mut self, vertex: usize) -> Frame {
         self.indices.insert(vertex, self.next_index);
         self.lowlinks.insert(vertex, self.next_index);
         self.next_index += 1;
         self.stack.push(vertex);
         self.on_stack.insert(vertex);
-    }
-
-    fn inspect_neighbour(&mut self, vertex: usize, neighbour: usize) {
-        if !self.indices.contains_key(&neighbour) {
-            self.visit(neighbour);
-            if let Some(neighbour_lowlink) = self.lowlinks.get(&neighbour).copied() {
-                self.lower_lowlink(vertex, neighbour_lowlink);
-            }
-        } else if self.on_stack.contains(&neighbour) {
-            if let Some(neighbour_index) = self.indices.get(&neighbour).copied() {
-                self.lower_lowlink(vertex, neighbour_index);
-            }
+        Frame {
+            vertex,
+            neighbours: self.neighbours(vertex).into_iter(),
         }
     }
 
@@ -155,5 +171,30 @@ mod tests {
     #[test]
     fn returns_no_components_for_an_empty_vertex_set() {
         assert!(tarjan_scc(&BTreeMap::new(), []).is_empty());
+    }
+
+    #[test]
+    fn finds_a_ring_of_twenty_thousand_modules_without_recursion() {
+        let length = 20_000;
+        let adjacency = (0..length)
+            .map(|vertex| (vertex, BTreeSet::from([(vertex + 1) % length])))
+            .collect::<BTreeMap<_, _>>();
+
+        let components = tarjan_scc(&adjacency, adjacency.keys().copied());
+
+        assert_eq!(components, [(0..length).collect::<Vec<_>>()]);
+    }
+
+    #[test]
+    fn separates_every_module_of_a_twenty_thousand_module_chain() {
+        let length = 20_000;
+        let adjacency = (0..length)
+            .map(|vertex| (vertex, (vertex + 1..length).take(1).collect()))
+            .collect::<BTreeMap<_, _>>();
+
+        let components = tarjan_scc(&adjacency, adjacency.keys().copied());
+
+        assert_eq!(components.len(), length);
+        assert!(components.iter().all(|component| component.len() == 1));
     }
 }

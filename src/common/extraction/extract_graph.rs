@@ -1,5 +1,5 @@
 use super::{
-    CargoProject, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
+    CargoProject, DependencyLocation, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
     IncompleteDependencyAnalysis, SourceOptions, enumerate_source_files,
     extract_dependencies::extract_dependencies_from_sources,
 };
@@ -93,12 +93,19 @@ pub(crate) fn extract_graph_uncached(
 
     edges.extend(dependencies.references().iter().filter_map(|reference| {
         reference.target().map(|target| {
+            let location = DependencyLocation::new(
+                reference.line(),
+                reference.column(),
+                reference.kind(),
+                reference.written(),
+            );
             Edge::new(
                 reference.source(),
                 target.as_str(),
                 target.is_external(),
                 [reference.kind()],
             )
+            .with_locations([location])
         })
     }));
 

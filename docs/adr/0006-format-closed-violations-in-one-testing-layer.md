@@ -1,6 +1,7 @@
 # ADR 0006: Format closed violations in one testing layer
 
-- **Status:** accepted
+- **Status:** accepted; the result layout and `Auto` color detection are superseded by
+  [ADR 0029](0029-explain-a-failing-rule-to-whoever-fixes-it.md)
 - **Date:** 2026-08-23
 - **Decision owners:** ArchUnitRust maintainers
 - **Tracking:** [#24](https://github.com/LukasNiessen/ArchUnitRust/issues/24)
@@ -37,6 +38,8 @@ choices:
 `Auto` emits ANSI codes only for a terminal and disables them when `NO_COLOR` is present, `TERM` is
 `dumb`, or `CI=true`. `Always` and `Never` are deterministic overrides. `ColorUtils` is public so
 future built-in test integration and downstream adapters can use the same styling primitives.
+[ADR 0029](0029-explain-a-failing-rule-to-whoever-fixes-it.md) changes `Auto`: only a non-empty
+`NO_COLOR` disables color, and `FORCE_COLOR` turns color on, or off when it is `0` or `false`.
 
 The four expectation outcomes are explicit:
 
