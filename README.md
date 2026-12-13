@@ -32,14 +32,14 @@ when moving from 0.0.4.
 Add [`archunit`](https://crates.io/crates/archunit) as a development dependency. It requires Rust 1.85 or newer.
 
 ```console
-cargo add --dev archunit@0.0.9
+cargo add --dev archunit@1.0.0
 ```
 
 You can also add the dependency in `Cargo.toml`.
 
 ```toml
 [dev-dependencies]
-archunit = "0.0.9"
+archunit = "1.0.0"
 ```
 
 ### Add a test
