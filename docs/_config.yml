@@ -2,10 +2,10 @@ title: ArchUnitRust
 description: Architecture rules as ordinary Rust tests.
 lang: en
 
-url: https://lukasniessen.github.io
+url: https://dragonsec-ai.github.io
 baseurl: /ArchUnitRust
 
-repository_url: https://github.com/LukasNiessen/ArchUnitRust
+repository_url: https://github.com/dragonsec-ai/ArchUnitRust
 api_reference_path: /api/archunit/
 
 siblings:
