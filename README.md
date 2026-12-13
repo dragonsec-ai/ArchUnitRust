@@ -19,6 +19,9 @@ When a rule fails, the test output shows the files and references responsible.
 
 The [1.x compatibility contract](https://dragonsec-ai.github.io/ArchUnitRust/compatibility.html)
 covers the supported Rust API, analysis defaults, and report formats.
+See the [Cargo workspace quickstart](https://dragonsec-ai.github.io/ArchUnitRust/#cargo-workspace-quickstart)
+for a two-crate example and the [upgrade guide](https://dragonsec-ai.github.io/ArchUnitRust/migration.html)
+when moving from 0.0.4.
 
 <a id="quickstart"></a>
 
@@ -29,14 +32,14 @@ covers the supported Rust API, analysis defaults, and report formats.
 Add [`archunit`](https://crates.io/crates/archunit) as a development dependency. It requires Rust 1.85 or newer.
 
 ```console
-cargo add --dev archunit@0.0.9
+cargo add --dev archunit@1.0.0
 ```
 
 You can also add the dependency in `Cargo.toml`.
 
 ```toml
 [dev-dependencies]
-archunit = "0.0.9"
+archunit = "1.0.0"
 ```
 
 ### Add a test
