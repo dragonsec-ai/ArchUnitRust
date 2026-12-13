@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use super::{
     CargoProject, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
     IncompleteDependencyAnalysis, SourceOptions, enumerate_source_files,
-    extract_dependencies::extract_dependencies_from_sources,
+    extract_dependencies::{BlockingDiagnosticsBySource, extract_dependencies_from_sources},
 };
 use crate::common::{ArchUnitError, TechnicalError};
 
@@ -11,11 +13,20 @@ use crate::common::{ArchUnitError, TechnicalError};
 pub struct GraphExtraction {
     graph: Graph,
     diagnostics: Vec<ExtractionDiagnostic>,
+    path_blockers: BlockingDiagnosticsBySource,
 }
 
 impl GraphExtraction {
-    fn new(graph: Graph, diagnostics: Vec<ExtractionDiagnostic>) -> Self {
-        Self { graph, diagnostics }
+    fn new(
+        graph: Graph,
+        diagnostics: Vec<ExtractionDiagnostic>,
+        path_blockers: BlockingDiagnosticsBySource,
+    ) -> Self {
+        Self {
+            graph,
+            diagnostics,
+            path_blockers,
+        }
     }
 
     /// Returns the fully classified, merged dependency graph.
@@ -40,26 +51,35 @@ impl GraphExtraction {
         &self,
         includes_source: impl Fn(&str) -> bool,
     ) -> Result<(), ArchUnitError> {
+        let selected_path_blockers = self
+            .path_blockers
+            .iter()
+            .filter(|(source, _)| includes_source(source))
+            .flat_map(|(_, diagnostics)| diagnostics)
+            .collect::<BTreeSet<_>>();
         let blocking = self
             .diagnostics()
             .iter()
-            .filter(|diagnostic| match diagnostic.kind() {
-                ExtractionDiagnosticKind::ReadFile
-                | ExtractionDiagnosticKind::ParseFile
-                | ExtractionDiagnosticKind::MissingModule
-                | ExtractionDiagnosticKind::ModuleCycle
-                | ExtractionDiagnosticKind::InvalidPathAttribute => {
-                    includes_source(diagnostic.source())
-                }
-                ExtractionDiagnosticKind::AmbiguousModule => {
-                    includes_source(diagnostic.source())
-                        || diagnostic
-                            .candidates()
-                            .iter()
-                            .any(|candidate| includes_source(candidate))
-                }
-                ExtractionDiagnosticKind::AmbiguousReference
-                | ExtractionDiagnosticKind::UnknownReference => false,
+            .filter(|diagnostic| {
+                selected_path_blockers.contains(diagnostic)
+                    || match diagnostic.kind() {
+                        ExtractionDiagnosticKind::ReadFile
+                        | ExtractionDiagnosticKind::ParseFile
+                        | ExtractionDiagnosticKind::MissingModule
+                        | ExtractionDiagnosticKind::ModuleCycle
+                        | ExtractionDiagnosticKind::InvalidPathAttribute => {
+                            includes_source(diagnostic.source())
+                        }
+                        ExtractionDiagnosticKind::AmbiguousModule => {
+                            includes_source(diagnostic.source())
+                                || diagnostic
+                                    .candidates()
+                                    .iter()
+                                    .any(|candidate| includes_source(candidate))
+                        }
+                        ExtractionDiagnosticKind::AmbiguousReference
+                        | ExtractionDiagnosticKind::UnknownReference => false,
+                    }
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -85,7 +105,8 @@ pub(crate) fn extract_graph_uncached(
     options: SourceOptions,
 ) -> Result<GraphExtraction, ArchUnitError> {
     let sources = enumerate_source_files(project, options)?;
-    let dependencies = extract_dependencies_from_sources(project, options, &sources);
+    let (dependencies, path_blockers) =
+        extract_dependencies_from_sources(project, options, &sources);
     let mut edges = sources
         .iter()
         .map(|source| Edge::self_edge(source.identifier()))
@@ -105,5 +126,6 @@ pub(crate) fn extract_graph_uncached(
     Ok(GraphExtraction::new(
         Graph::from_edges(edges),
         dependencies.diagnostics().to_vec(),
+        path_blockers,
     ))
 }

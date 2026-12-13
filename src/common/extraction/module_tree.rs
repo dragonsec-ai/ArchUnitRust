@@ -22,6 +22,7 @@ use super::{
 
 pub(crate) struct RawDependencyExtraction {
     pub index: BTreeMap<LogicalModule, String>,
+    pub unparsed_modules: BTreeMap<LogicalModule, ExtractionDiagnostic>,
     pub references: Vec<RawReference>,
     pub diagnostics: Vec<ExtractionDiagnostic>,
 }
@@ -39,6 +40,7 @@ pub(crate) fn extract_raw_dependencies(
         project,
         available,
         index: BTreeMap::new(),
+        unparsed_modules: BTreeMap::new(),
         excluded_modules: BTreeMap::new(),
         references: Vec::new(),
         diagnostics: Vec::new(),
@@ -78,6 +80,7 @@ pub(crate) fn extract_raw_dependencies(
 
     let ModuleExtractor {
         mut index,
+        unparsed_modules,
         excluded_modules,
         references,
         diagnostics,
@@ -102,6 +105,7 @@ pub(crate) fn extract_raw_dependencies(
 
     RawDependencyExtraction {
         index,
+        unparsed_modules,
         references,
         diagnostics,
     }
@@ -111,6 +115,7 @@ struct ModuleExtractor<'a> {
     project: &'a CargoProject,
     available: BTreeMap<PathBuf, String>,
     index: BTreeMap<LogicalModule, String>,
+    unparsed_modules: BTreeMap<LogicalModule, ExtractionDiagnostic>,
     excluded_modules: BTreeMap<LogicalModule, String>,
     references: Vec<RawReference>,
     diagnostics: Vec<ExtractionDiagnostic>,
@@ -145,28 +150,32 @@ impl ModuleExtractor<'_> {
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
             Err(error) => {
-                self.diagnostics.push(ExtractionDiagnostic::new(
+                let diagnostic = ExtractionDiagnostic::new(
                     source,
                     declaration_line,
                     ExtractionDiagnosticKind::ReadFile,
                     None,
                     Vec::new(),
                     Some(error.to_string()),
-                ));
+                );
+                self.unparsed_modules.insert(module, diagnostic.clone());
+                self.diagnostics.push(diagnostic);
                 return;
             }
         };
         let parsed = match syn::parse_file(&contents) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.diagnostics.push(ExtractionDiagnostic::new(
+                let diagnostic = ExtractionDiagnostic::new(
                     source,
                     Some(error.span().start().line.max(1)),
                     ExtractionDiagnosticKind::ParseFile,
                     None,
                     Vec::new(),
                     Some(error.to_string()),
-                ));
+                );
+                self.unparsed_modules.insert(module, diagnostic.clone());
+                self.diagnostics.push(diagnostic);
                 return;
             }
         };
