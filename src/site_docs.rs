@@ -38,3 +38,6 @@ struct InternalsPage;
 
 #[doc = include_str!("../docs/compatibility.md")]
 struct CompatibilityPage;
+
+#[doc = include_str!("../docs/migration.md")]
+struct MigrationPage;

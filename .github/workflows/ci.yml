@@ -59,6 +59,7 @@ jobs:
             fi
             RUSTUP_TOOLCHAIN="$toolchain" python3 .github/scripts/verify_packaged_consumer.py \
               --fixture tests/fixtures/registry_consumer \
+              --workspace-fixture tests/fixtures/workspace_quickstart \
               --archive "target/package/archunit-$version.crate" \
               --revision "$GITHUB_SHA" \
               --evidence "$evidence"
