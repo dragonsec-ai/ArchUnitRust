@@ -105,6 +105,78 @@ fn policy_source_layers_receive_the_universal_empty_test_guard() {
 }
 
 #[test]
+fn fully_shadowed_policy_layers_are_empty_after_first_match_assignment() {
+    let rule = |first, second| {
+        project_layers_in(fixture())
+            .layer(first)
+            .defined_by_folder("src/api")
+            .layer(second)
+            .defined_by_folder("src/api")
+            .layer("database")
+            .defined_by_folder("src/database")
+            .where_layer("policy")
+            .may_not_depend_on_layers(&["database"])
+    };
+
+    let shadowed = rule("shadow", "policy");
+    let violations = shadowed.check().expect("overlapping layers are valid");
+    let [violation] = violations.as_slice() else {
+        panic!("expected one empty selection for the shadowed layer, got {violations:?}");
+    };
+    let empty = violation.as_empty_test().expect("the policy is empty");
+    assert_eq!(empty.subject, "layer 'policy'");
+    assert_passes!(&shadowed, CheckOptions::new().with_allow_empty_tests(true));
+
+    let violations = rule("policy", "shadow")
+        .check()
+        .expect("overlapping layers are valid");
+    let [violation] = violations.as_slice() else {
+        panic!("expected one forbidden dependency, got {violations:?}");
+    };
+    let dependency = violation
+        .as_layer_dependency()
+        .expect("the first layer owns the source file");
+    assert_eq!(dependency.source_layer, "policy");
+    assert_eq!(dependency.dependency.source_label, "src/api/mod.rs");
+    assert_eq!(
+        dependency.dependency.target_label,
+        "src/database/repository.rs"
+    );
+}
+
+#[test]
+fn partially_shadowed_policy_layers_check_the_files_they_own() {
+    let rule = project_layers_in(fixture())
+        .layer("shadow")
+        .defined_by_folder("src/api")
+        .layer("policy")
+        .defined_by_folder("src/api")
+        .layer("policy")
+        .defined_by_folder("src/application")
+        .layer("database")
+        .defined_by_folder("src/database")
+        .where_layer("policy")
+        .may_not_depend_on_layers(&["database"]);
+
+    let violations = rule.check().expect("overlapping layers are valid");
+    let [violation] = violations.as_slice() else {
+        panic!("expected one forbidden dependency, got {violations:?}");
+    };
+    let dependency = violation
+        .as_layer_dependency()
+        .expect("the second layer owns the remaining source files");
+    assert_eq!(dependency.source_layer, "policy");
+    assert_eq!(
+        dependency.dependency.source_label,
+        "src/application/service.rs"
+    );
+    assert_eq!(
+        dependency.dependency.target_label,
+        "src/database/repository.rs"
+    );
+}
+
+#[test]
 fn configuration_errors_are_classified_before_project_discovery() {
     let rule = project_layers_in("definitely/missing")
         .layer("api")

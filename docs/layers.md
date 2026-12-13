@@ -75,8 +75,9 @@ Three rules keep projection deterministic:
    layer, are ignored.
 
 The last rule makes layers a policy over assigned components, not an implicit coverage check. A
-source layer named by a policy must still select at least one file unless empty tests are explicitly
-allowed.
+source layer named by a policy must have at least one assigned file. A layer whose matches all
+belong to earlier definitions is empty. Use `CheckOptions::with_allow_empty_tests(true)` to allow
+an empty policy source.
 
 ## Exclusions and inspection
 
