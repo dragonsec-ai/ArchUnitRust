@@ -171,13 +171,13 @@ fn format_custom_file(violation: &CustomFileViolation) -> TestViolation {
     };
 
     TestViolation::new(
-        format!("File '{}' {relationship} '{}'.", file.path, violation.message),
+        format!(
+            "File '{}' {relationship} '{}'.",
+            file.path, violation.message
+        ),
         format!(
             "Source facts: name '{}', extension '{}', directory '{}', {} non-blank {line_word}.",
-            file.name,
-            file.extension,
-            file.directory,
-            file.non_blank_line_count
+            file.name, file.extension, file.directory, file.non_blank_line_count
         ),
     )
 }
@@ -344,17 +344,12 @@ mod tests {
         )
     }
 
-    fn located(
-        source: &str,
-        target: &str,
-        locations: &[(usize, usize, ImportKind, &str)],
-    ) -> Edge {
+    fn located(source: &str, target: &str, locations: &[(usize, usize, ImportKind, &str)]) -> Edge {
         let kinds = locations.iter().map(|location| location.2);
         let locations = locations.iter().map(|(line, column, kind, path)| {
             DependencyLocation::new(*line, *column, *kind, *path)
         });
-        Edge::new(source, target, false, kinds)
-            .with_locations(locations)
+        Edge::new(source, target, false, kinds).with_locations(locations)
     }
 
     #[test]

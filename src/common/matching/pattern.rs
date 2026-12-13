@@ -461,7 +461,13 @@ mod tests {
         for pattern in [&strict, &insensitive] {
             let displayed =
                 regex::Regex::new(&pattern.display_regex()).expect("displayed regex compiles");
-            for candidate in ["src/ui", "src/ui/a.rs", "src/UI/b/c.rs", "src/uix", "lib/src/ui"] {
+            for candidate in [
+                "src/ui",
+                "src/ui/a.rs",
+                "src/UI/b/c.rs",
+                "src/uix",
+                "lib/src/ui",
+            ] {
                 assert_eq!(
                     displayed.is_match(candidate),
                     pattern.matches(candidate),

@@ -292,7 +292,10 @@ mod tests {
             let all = johnson_cycles(&adjacency);
             let listed = shortest_cycles(&adjacency);
 
-            assert!(listed.iter().all(|cycle| all.contains(cycle)), "{mask:#05x}");
+            assert!(
+                listed.iter().all(|cycle| all.contains(cycle)),
+                "{mask:#05x}"
+            );
             assert!(
                 listed
                     .windows(2)

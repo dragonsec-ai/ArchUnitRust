@@ -155,8 +155,11 @@ mod tests {
     fn keeps_sorted_unique_locations_except_on_self_edges() {
         let query = DependencyLocation::new(9, 13, ImportKind::PathReference, "crate::db::query");
         let import = DependencyLocation::new(3, 5, ImportKind::Use, "use crate::db::Pool");
-        let edge = Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use])
-            .with_locations([query.clone(), import.clone(), query.clone()]);
+        let edge = Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use]).with_locations([
+            query.clone(),
+            import.clone(),
+            query.clone(),
+        ]);
         let self_edge = Edge::self_edge("src/api.rs").with_locations([import.clone()]);
 
         assert_eq!(edge.locations, [import, query]);

@@ -187,8 +187,8 @@ fn labeled(label: &str, text: &str, color: ColorChoice, style: impl Fn(&str) -> 
 mod tests {
     use crate::{
         common::{
-            ArchUnitError, DependencyLocation, Edge, EmptyTestViolation, ImportKind,
-            ProjectedEdge, RegexFactory, RuleDescription, TechnicalError, UserError,
+            ArchUnitError, DependencyLocation, Edge, EmptyTestViolation, ImportKind, ProjectedEdge,
+            RegexFactory, RuleDescription, TechnicalError, UserError,
         },
         files::FileDependencyViolation,
         testing::{ColorChoice, ResultFactory, TestResultOptions},
@@ -321,8 +321,10 @@ mod tests {
 
         let result = ResultFactory::from_violations_with_options(&violations, &plain_options());
 
-        let ninth = "\n  9. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\n     src/ui.rs:9:5";
-        let tenth = "\n  10. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\n      src/ui.rs:10:5";
+        let ninth =
+            "\n  9. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\n     src/ui.rs:9:5";
+        let tenth =
+            "\n  10. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\n      src/ui.rs:10:5";
         assert!(result.message.contains(ninth));
         assert!(result.message.contains(tenth));
     }
@@ -369,7 +371,8 @@ mod tests {
         );
         let header = "\n\x1b[2mRule:     \x1b[0m\x1b[1mfiles in folder 'src/ui/**' should not depend on files in path 'src/db.rs'\x1b[0m\n\x1b[2mBecause:  \x1b[0mthe UI reaches";
         let compiled = "\x1b[2mCompiled: 'src/ui/**' = /\\A(?:src/ui(?:/.*)?)\\z/\x1b[0m";
-        let violation = "\x1b[33m  1. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\x1b[0m";
+        let violation =
+            "\x1b[33m  1. File 'src/ui.rs' depends on forbidden file 'src/db.rs'.\x1b[0m";
         assert!(failure.message.contains(header));
         assert!(failure.message.contains(compiled));
         assert!(failure.message.contains(violation));

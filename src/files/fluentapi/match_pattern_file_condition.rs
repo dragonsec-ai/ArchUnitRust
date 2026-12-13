@@ -1,5 +1,7 @@
 use crate::checkable::execute_logged_check;
-use crate::common::fluentapi::{RuleRationale, filter_phrase, mood, pattern_phrase, subject_phrase};
+use crate::common::fluentapi::{
+    RuleRationale, filter_phrase, mood, pattern_phrase, subject_phrase,
+};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{

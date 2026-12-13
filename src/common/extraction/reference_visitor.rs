@@ -538,9 +538,7 @@ fn parse_items(input: ParseStream) -> syn::Result<Vec<Item>> {
 /// Returns whether a macro path is `crate::name`. It calls a `#[macro_export]` macro, which can
 /// be defined in any file of the crate, so the path names no file.
 fn calls_exported_macro(path: &Path) -> bool {
-    path.leading_colon.is_none()
-        && path.segments.len() == 2
-        && path.segments[0].ident == "crate"
+    path.leading_colon.is_none() && path.segments.len() == 2 && path.segments[0].ident == "crate"
 }
 
 fn takes_code(path: &Path) -> bool {
@@ -1001,9 +999,8 @@ mod tests {
                 .map(|reference| (reference.written, reference.binding))
                 .collect::<Vec<_>>()
         };
-        let bound = |written: &str, binding: Option<&str>| {
-            (written.to_owned(), binding.map(str::to_owned))
-        };
+        let bound =
+            |written: &str, binding: Option<&str>| (written.to_owned(), binding.map(str::to_owned));
 
         let module_level = bindings(
             "cfg_if::cfg_if! {
