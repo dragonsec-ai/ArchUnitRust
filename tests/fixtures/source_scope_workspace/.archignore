@@ -1,0 +1,5 @@
+# Workspace-relative exclusions. Windows separators resolve the same way.
+crates\app\src\generated\
+crates/app/src/redirected.rs
+crates/shared/src/lib.rs
+crates/app/tests/fixture.rs

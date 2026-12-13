@@ -5,6 +5,20 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-12
+
+- Automated release of changes through [43ad462](https://github.com/LukasNiessen/ArchUnitRust/commit/43ad4628fe1adfbdce477432b729d1dd9199c1c7).
+
+- Point the crate homepage to the current guide and let crates.io link to versioned docs.rs.
+
+## [0.0.8] - 2026-12-11
+
+- Automated release of changes through [8a15eb2](https://github.com/LukasNiessen/ArchUnitRust/commit/8a15eb2b662140dac974bca4e6038ee64169661b).
+
+## [0.0.7] - 2026-12-11
+
+- Automated release of changes through [234c696](https://github.com/LukasNiessen/ArchUnitRust/commit/234c696f5c6b93e6142a342c2acc9861a849c2a2).
+
 ## [0.0.6] - 2026-12-07
 
 - Automated release of changes through [a3cf771](https://github.com/LukasNiessen/ArchUnitRust/commit/a3cf771b96ac56cb1719a835d69eae5814a18fe3).
@@ -45,7 +59,7 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Conditional compilation branches are modeled as a conservative union.
 - Dependency nodes are source files rather than individual Rust items.
 
-[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v0.0.9...HEAD
 [0.0.1]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.1
 
 [0.0.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.2
@@ -57,3 +71,9 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 [0.0.5]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.5
 
 [0.0.6]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.6
+
+[0.0.7]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.7
+
+[0.0.8]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.8
+
+[0.0.9]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.9

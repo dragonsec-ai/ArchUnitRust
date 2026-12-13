@@ -35,7 +35,7 @@ pub fn locate_project_from(locator: &ProjectLocator) -> Result<CargoProject, Arc
         ))
     })?;
 
-    CargoProject::from_metadata(metadata).map_err(ArchUnitError::from)
+    CargoProject::from_metadata(metadata)
 }
 
 fn locate_manifest(locator: &ProjectLocator) -> Result<PathBuf, ArchUnitError> {

@@ -64,6 +64,7 @@ jobs:
         with:
           name: packaged-consumer
           path: ${{ runner.temp }}/packaged-consumer
+          overwrite: true
           if-no-files-found: warn
           retention-days: 14
 
