@@ -2,9 +2,13 @@ use std::{cmp::Ordering, collections::BTreeMap};
 
 use crate::common::{Edge, Graph};
 
-use super::{ProjectedEdge, cycles::johnson_cycles, per_internal_edge, project_edges};
+use super::{
+    ProjectedEdge,
+    cycles::{Adjacency, johnson_cycles, shortest_cycles},
+    per_internal_edge, project_edges,
+};
 
-/// Every elementary directed cycle found in a projected dependency graph.
+/// Directed cycles found in a projected dependency graph, each as its edges in traversal order.
 pub type ProjectedCycles = Vec<Vec<ProjectedEdge>>;
 
 /// Projects a raw graph to internal file dependencies and returns every elementary cycle.
@@ -19,14 +23,37 @@ pub fn project_internal_cycles(graph: &Graph) -> ProjectedCycles {
 /// Projected self-edges are removed before detection. Duplicate projected endpoint pairs are
 /// merged and their raw evidence is sorted and deduplicated. Each cycle starts at its
 /// lexicographically smallest label, and the returned cycle list is deterministic.
+///
+/// The number of elementary cycles can grow exponentially with the size of a tangle: eight
+/// modules that all depend on each other already form 16,064 of them. The cycle rule therefore
+/// reports [`project_shortest_cycles`].
 #[must_use]
 pub fn project_cycles(edges: &[ProjectedEdge]) -> ProjectedCycles {
+    cycles_with(edges, johnson_cycles)
+}
+
+/// Returns, for every label on a directed cycle, one shortest cycle through it.
+///
+/// Self-edges and duplicate endpoint pairs are handled as in [`project_cycles`]. Each strongly
+/// connected group of labels is searched breadth-first from its labels in lexicographic order.
+/// Each cycle starts at its lexicographically smallest label, a cycle shared by several labels
+/// is listed once, and the list is ordered by length, then by labels. The result holds at most
+/// one cycle per label, however many elementary cycles the graph has.
+#[must_use]
+pub fn project_shortest_cycles(edges: &[ProjectedEdge]) -> ProjectedCycles {
+    cycles_with(edges, shortest_cycles)
+}
+
+fn cycles_with(
+    edges: &[ProjectedEdge],
+    find_cycles: fn(&Adjacency) -> Vec<Vec<usize>>,
+) -> ProjectedCycles {
     let projected = normalize_projected_edges(edges);
     let label_ids = label_ids_for(&projected);
     let edges_by_ids = index_edges(&projected, &label_ids);
     let adjacency = adjacency_for(&edges_by_ids);
 
-    johnson_cycles(&adjacency)
+    find_cycles(&adjacency)
         .into_iter()
         .filter_map(|path| edges_for_path(&path, &edges_by_ids))
         .collect()
@@ -62,6 +89,7 @@ fn compare_raw_edges(left: &Edge, right: &Edge) -> Ordering {
         .then_with(|| left.target.cmp(&right.target))
         .then_with(|| left.external.cmp(&right.external))
         .then_with(|| left.import_kinds.iter().cmp(right.import_kinds.iter()))
+        .then_with(|| left.locations.cmp(&right.locations))
 }
 
 fn label_ids_for(edges: &[ProjectedEdge]) -> BTreeMap<String, usize> {
@@ -90,8 +118,8 @@ fn index_edges(
         .collect()
 }
 
-fn adjacency_for(edges: &BTreeMap<(usize, usize), ProjectedEdge>) -> super::cycles::Adjacency {
-    let mut adjacency = super::cycles::Adjacency::new();
+fn adjacency_for(edges: &BTreeMap<(usize, usize), ProjectedEdge>) -> Adjacency {
+    let mut adjacency = Adjacency::new();
     for (source, target) in edges.keys().copied() {
         adjacency.entry(source).or_default().insert(target);
         adjacency.entry(target).or_default();
@@ -117,7 +145,7 @@ fn edges_for_path(
 
 #[cfg(test)]
 mod tests {
-    use crate::common::{Edge, Graph, ImportKind};
+    use crate::common::{DependencyLocation, Edge, Graph, ImportKind};
 
     use super::{project_cycles, project_internal_cycles};
     use crate::common::ProjectedEdge;
@@ -198,6 +226,25 @@ mod tests {
             .expect("the two-edge fixture cycle should contain its forward edge");
 
         assert_eq!(forward.cumulated_edges, [first_raw, second_raw]);
+    }
+
+    #[test]
+    fn orders_and_deduplicates_raw_evidence_by_location() {
+        let located = |line| {
+            let location = DependencyLocation::new(line, 5, ImportKind::Use, "use crate::b::run");
+            let edge = raw_edge("src/a.rs", "src/b.rs", false, ImportKind::Use);
+            edge.with_locations([location])
+        };
+        let forward = ProjectedEdge::new("a", "b", [located(2), located(1), located(2)]);
+        let reverse = projected_edge(
+            "b",
+            "a",
+            raw_edge("src/b.rs", "src/a.rs", false, ImportKind::Use),
+        );
+
+        let cycles = project_cycles(&[forward, reverse]);
+
+        assert_eq!(cycles[0][0].cumulated_edges, [located(1), located(2)]);
     }
 
     #[test]

@@ -13,6 +13,9 @@ pub struct EmptyTestViolation {
     pub selectors: Vec<Filter>,
     /// Whether the empty selection occurred in a negated rule.
     pub is_negated: bool,
+    /// Whether a subject needs to match only one of the selectors, as with the patterns that
+    /// define one layer. Otherwise each selector narrows the selection of the one before.
+    pub alternative_selectors: bool,
 }
 
 impl EmptyTestViolation {
@@ -33,7 +36,15 @@ impl EmptyTestViolation {
             subject: subject.into(),
             selectors: selectors.into_iter().collect(),
             is_negated,
+            alternative_selectors: false,
         }
+    }
+
+    /// Marks the selectors as alternatives: a subject needs to match only one of them.
+    #[must_use]
+    pub fn with_alternative_selectors(mut self) -> Self {
+        self.alternative_selectors = true;
+        self
     }
 }
 
@@ -57,6 +68,7 @@ mod tests {
         assert_eq!(violation.subject, "files");
         assert_eq!(violation.selectors.len(), 2);
         assert!(!violation.is_negated);
+        assert!(!violation.alternative_selectors);
         assert_eq!(
             violation.selectors[0].pattern().source(),
             folder.pattern().source()
@@ -93,5 +105,12 @@ mod tests {
         let violation = EmptyTestViolation::new_with_mood("files", [], true);
 
         assert!(violation.is_negated);
+    }
+
+    #[test]
+    fn marks_selectors_as_alternatives_only_when_asked() {
+        let violation = EmptyTestViolation::new("layer 'api'", []).with_alternative_selectors();
+
+        assert!(violation.alternative_selectors);
     }
 }

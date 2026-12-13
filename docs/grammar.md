@@ -101,6 +101,23 @@ fn inspect_rule() -> Result<(), ArchUnitError> {
 }
 ```
 
+Every rule terminal also accepts `because(reason)`, which records why the rule exists. The reason
+is trimmed and printed with every failure of the rule; a blank reason makes the check fail with a
+user error. Selectors, layers, and policies added after `because` keep the reason:
+
+```rust
+use archunit::{Checkable, project_files};
+
+let rule = project_files()
+    .in_path("src/api/**")
+    .should_not()
+    .depend_on_files()
+    .in_path("src/database/**")
+    .because("handlers reach the database only through services");
+
+let _: &dyn Checkable = &rule;
+```
+
 Metrics may instead end in `measure`, `analyze`, or `export_as_html`. Graph queries end in
 `snapshot`, `summary`, a `to_*` renderer, or an `export_as_*` writer. Slice scopes can render the
 actual component graph with `to_plantuml` or `export_as_plantuml`.

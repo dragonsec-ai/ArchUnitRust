@@ -11,7 +11,9 @@ mod projected_node;
 
 pub use edge_projections::{identity, per_edge, per_external_edge, per_internal_edge};
 pub use mapped_edge::MappedEdge;
-pub use project_cycles::{ProjectedCycles, project_cycles, project_internal_cycles};
+pub use project_cycles::{
+    ProjectedCycles, project_cycles, project_internal_cycles, project_shortest_cycles,
+};
 pub use project_edges::{MapFunction, ProjectedGraph, project_edges};
 pub use project_to_nodes::{
     NodeProjectionOptions, project_to_nodes, project_to_nodes_with_options,

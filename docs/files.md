@@ -101,6 +101,12 @@ let _: &dyn Checkable = &rule;
 Filtering is evidence-aware. If a merged source-target edge also contains `Use`,
 `PathReference`, or another retained kind, the edge remains in the cycle graph with that evidence.
 
+A failing rule lists the shortest cycle through each file that is part of a cycle, with the
+reference behind every step, shortest cycles first. A few modules that `use super::*` and call each
+other can form thousands of overlapping cycles, so the rule does not list every one. Fix the listed
+cycles and run the rule again. `project_shortest_cycles` returns the same cycles for a projected
+graph, while `project_cycles` still enumerates every elementary cycle.
+
 ## Naming and placement
 
 Naming and placement conditions use the same matcher targets as the scope:

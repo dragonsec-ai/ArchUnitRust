@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::identifier::normalize_identifier;
-use super::{ImportKind, ImportKindSet};
+use super::{DependencyLocation, ImportKind, ImportKindSet};
 
 /// One directed dependency in an extracted Rust project.
 ///
@@ -18,6 +18,10 @@ pub struct Edge {
     pub external: bool,
     /// Every Rust syntax form that produced this source-target pair.
     pub import_kinds: ImportKindSet,
+    /// Every written reference that produced this edge, in source order.
+    ///
+    /// Marker self-edges and edges built without source positions have none.
+    pub locations: Vec<DependencyLocation>,
 }
 
 impl Edge {
@@ -43,7 +47,25 @@ impl Edge {
             target,
             external,
             import_kinds: import_kinds.into_iter().collect(),
+            locations: Vec::new(),
         }
+    }
+
+    /// Returns this edge with additional source positions, sorted and without duplicates.
+    ///
+    /// Marker self-edges keep no locations.
+    #[must_use]
+    pub fn with_locations(
+        mut self,
+        locations: impl IntoIterator<Item = DependencyLocation>,
+    ) -> Self {
+        if self.is_self_edge() {
+            return self;
+        }
+        self.locations.extend(locations);
+        self.locations.sort();
+        self.locations.dedup();
+        self
     }
 
     /// Builds the marker edge that keeps a dependency-free file in the graph.
@@ -55,6 +77,7 @@ impl Edge {
             target: identifier,
             external: false,
             import_kinds: ImportKindSet::new(),
+            locations: Vec::new(),
         }
     }
 
@@ -82,7 +105,7 @@ impl fmt::Display for Edge {
 #[cfg(test)]
 mod tests {
     use super::Edge;
-    use crate::common::ImportKind;
+    use crate::common::{DependencyLocation, ImportKind};
 
     #[test]
     fn normalizes_internal_file_identifiers() {
@@ -126,6 +149,25 @@ mod tests {
         assert!(!edge.external);
         assert!(edge.import_kinds.is_empty());
         assert_eq!(edge, Edge::self_edge("crates/api/src/lib.rs"));
+    }
+
+    #[test]
+    fn keeps_sorted_unique_locations_except_on_self_edges() {
+        let query = DependencyLocation::new(9, 13, ImportKind::PathReference, "crate::db::query");
+        let import = DependencyLocation::new(3, 5, ImportKind::Use, "use crate::db::Pool");
+        let edge = Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use]).with_locations([
+            query.clone(),
+            import.clone(),
+            query.clone(),
+        ]);
+        let self_edge = Edge::self_edge("src/api.rs").with_locations([import.clone()]);
+
+        assert_eq!(edge.locations, [import, query]);
+        assert!(self_edge.locations.is_empty());
+        assert_ne!(
+            edge,
+            Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use])
+        );
     }
 
     #[test]

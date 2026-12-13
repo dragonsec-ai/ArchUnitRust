@@ -213,11 +213,13 @@ fn cargo_visible_names_classify_sysroot_and_registry_dependencies() {
             kind
         ));
     }
-    assert!(!extraction.references().iter().any(|reference| {
-        reference
-            .referenced_path()
-            .contains("macro_tokens_are_not_expanded")
-    }));
+    assert!(has_internal_reference(
+        &extraction,
+        "crates/app/source/library.rs",
+        "crate::paths_in_macro_arguments::work",
+        "crates/app/source/library.rs",
+        ImportKind::PathReference
+    ));
 }
 
 #[test]

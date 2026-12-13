@@ -26,15 +26,15 @@ fn real_rule_verdict_flows_through_both_shared_factories() {
     let formatted = ViolationFactory::from_violation(&violations[0]);
     let result = ResultFactory::from_violations_with_options(&violations, &plain_options());
 
-    assert_eq!(formatted.message, "File pattern violation");
     assert_eq!(
-        formatted.details,
+        formatted.message,
         "File 'crates/app/source/api.rs' does not match the required filename pattern \"model.rs\"."
     );
+    assert_eq!(formatted.details, "");
     assert!(!result.passed);
     assert_eq!(
         result.message,
-        "Found 1 architecture violation:\n\n  1. File pattern violation\n     File 'crates/app/source/api.rs' does not match the required filename pattern \"model.rs\"."
+        "Found 1 architecture violation:\n\n  1. File 'crates/app/source/api.rs' does not match the required filename pattern \"model.rs\".\n\nArchitecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix."
     );
 }
 

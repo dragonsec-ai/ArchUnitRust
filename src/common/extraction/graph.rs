@@ -5,12 +5,12 @@ use std::{
     slice,
 };
 
-use super::{Edge, ImportKind};
+use super::{DependencyLocation, Edge, ImportKind};
 
 /// The extracted dependency graph.
 ///
 /// Edges are ordered by normalized `(source, target)`. Parallel edges are merged and their import
-/// kinds are unioned, so every endpoint pair occurs at most once.
+/// kinds and locations are unioned, so every endpoint pair occurs at most once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Graph {
     edges: Vec<Edge>,
@@ -29,25 +29,31 @@ impl Graph {
     /// internal classification wins. Same-source pairs become canonical marker self-edges.
     #[must_use]
     pub fn from_edges(edges: impl IntoIterator<Item = Edge>) -> Self {
-        let mut merged = BTreeMap::<(String, String), (bool, BTreeSet<ImportKind>)>::new();
+        let mut merged = BTreeMap::<(String, String), MergedEdge>::new();
         for edge in edges {
-            let edge = Edge::new(
+            let normalized = Edge::new(
                 &edge.source,
                 &edge.target,
                 edge.external,
                 edge.import_kinds.iter(),
             );
-            let key = (edge.source, edge.target);
-            let entry = merged
-                .entry(key)
-                .or_insert_with(|| (edge.external, BTreeSet::new()));
-            entry.0 &= edge.external;
-            entry.1.extend(edge.import_kinds.iter());
+            let key = (normalized.source, normalized.target);
+            let entry = merged.entry(key).or_insert_with(|| MergedEdge {
+                external: normalized.external,
+                kinds: BTreeSet::new(),
+                locations: BTreeSet::new(),
+            });
+            entry.external &= normalized.external;
+            entry.kinds.extend(normalized.import_kinds.iter());
+            entry.locations.extend(edge.locations);
         }
 
         let edges = merged
             .into_iter()
-            .map(|((source, target), (external, kinds))| Edge::new(source, target, external, kinds))
+            .map(|((source, target), merged)| {
+                Edge::new(source, target, merged.external, merged.kinds)
+                    .with_locations(merged.locations)
+            })
             .collect();
         Self { edges }
     }
@@ -74,6 +80,12 @@ impl Graph {
     pub fn iter(&self) -> slice::Iter<'_, Edge> {
         self.edges.iter()
     }
+}
+
+struct MergedEdge {
+    external: bool,
+    kinds: BTreeSet<ImportKind>,
+    locations: BTreeSet<DependencyLocation>,
 }
 
 impl FromIterator<Edge> for Graph {
@@ -115,7 +127,7 @@ impl fmt::Display for Graph {
 #[cfg(test)]
 mod tests {
     use super::Graph;
-    use crate::common::{Edge, ImportKind};
+    use crate::common::{DependencyLocation, Edge, ImportKind};
 
     fn fixture_edges() -> [Edge; 2] {
         [
@@ -162,6 +174,21 @@ mod tests {
             graph.edges()[1].import_kinds.iter().collect::<Vec<_>>(),
             [ImportKind::Use, ImportKind::PathReference]
         );
+    }
+
+    #[test]
+    fn merges_locations_of_parallel_edges_in_source_order() {
+        let later = DependencyLocation::new(8, 5, ImportKind::PathReference, "crate::b::run");
+        let earlier = DependencyLocation::new(2, 1, ImportKind::Use, "use crate::b::Value");
+        let graph = Graph::from_edges([
+            Edge::new("src/a.rs", "src/b.rs", false, [ImportKind::PathReference])
+                .with_locations([later.clone()]),
+            Edge::new("src/a.rs", "src/b.rs", false, [ImportKind::Use])
+                .with_locations([earlier.clone(), later.clone()]),
+        ]);
+
+        assert_eq!(graph.len(), 1);
+        assert_eq!(graph.edges()[0].locations, [earlier, later]);
     }
 
     #[test]

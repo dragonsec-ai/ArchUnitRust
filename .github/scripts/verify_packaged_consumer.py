@@ -18,8 +18,8 @@ FORBIDDEN_API = '''pub fn health() -> &'static str {
 }
 '''
 EXPECTED_EVIDENCE = (
-    "File 'src/api.rs' depends on forbidden file 'src/persistence.rs'. "
-    "Evidence: src/api.rs -> src/persistence.rs [path_reference]."
+    "1. File 'src/api.rs' depends on forbidden file 'src/persistence.rs'.\n"
+    "     src/api.rs:2:20 -> src/persistence.rs   crate::persistence::schema_version\n"
 )
 
 

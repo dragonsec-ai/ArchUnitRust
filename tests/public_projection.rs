@@ -1,9 +1,10 @@
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use archunit::{
     Edge, Graph, ImportKind, MapFunction, MappedEdge, NodeProjectionOptions, ProjectLocator,
-    SourceOptions, extract_graph, identity, locate_project_from, per_edge, per_external_edge,
-    per_internal_edge, project_cycles, project_edges, project_internal_cycles, project_to_nodes,
+    ProjectedCycles, ProjectedEdge, SourceOptions, extract_graph, identity, locate_project_from,
+    per_edge, per_external_edge, per_internal_edge, project_cycles, project_edges,
+    project_internal_cycles, project_shortest_cycles, project_to_nodes,
     project_to_nodes_with_options,
 };
 
@@ -160,4 +161,51 @@ fn public_cycle_projection_detects_a_real_rust_module_cycle() {
             .iter()
             .all(|edge| !edge.cumulated_edges.is_empty())
     );
+}
+
+fn modules_on(cycles: &ProjectedCycles) -> BTreeSet<&str> {
+    cycles
+        .iter()
+        .flatten()
+        .map(|edge| edge.source_label.as_str())
+        .collect()
+}
+
+#[test]
+fn shortest_cycle_projection_passes_through_every_module_on_a_cycle_once() {
+    let extraction = extract_graph(&fixture_project(), SourceOptions::default())
+        .expect("fixture workspace should extract");
+    let projected = project_edges(extraction.graph(), per_internal_edge());
+
+    let all = project_cycles(&projected);
+    let shortest = project_shortest_cycles(&projected);
+
+    assert!(!shortest.is_empty());
+    assert!(shortest.iter().all(|cycle| all.contains(cycle)));
+    assert_eq!(modules_on(&shortest), modules_on(&all));
+    assert!(shortest.len() <= modules_on(&all).len());
+    assert!(
+        shortest
+            .windows(2)
+            .all(|pair| pair[0].len() <= pair[1].len())
+    );
+}
+
+#[test]
+fn cycle_projections_follow_a_ring_of_twenty_thousand_modules() {
+    let length = 20_000;
+    let label = |index: usize| format!("src/m{:05}.rs", index % length);
+    let edges = (0..length)
+        .map(|index| {
+            let (source, target) = (label(index), label(index + 1));
+            let raw = Edge::new(&source, &target, false, [ImportKind::Use]);
+            ProjectedEdge::new(source, target, [raw])
+        })
+        .collect::<Vec<_>>();
+
+    for cycles in [project_shortest_cycles(&edges), project_cycles(&edges)] {
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].len(), length);
+        assert_eq!(cycles[0][0].source_label, "src/m00000.rs");
+    }
 }

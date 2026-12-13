@@ -17,6 +17,7 @@ fn run_fixture_test(test_target: &str, harness_arguments: &[&str]) -> Output {
         .arg("--quiet")
         .args(harness_arguments)
         .env("CARGO_TARGET_DIR", target)
+        .env_remove("FORCE_COLOR")
         .output()
         .expect("the downstream Cargo test process should start")
 }
@@ -46,9 +47,16 @@ fn assertion_macro_integrates_with_the_builtin_test_harness() {
 
     assert!(!failing.status.success(), "{failing_output}");
     assert_contains(&failing_output, "Found 1 architecture violation:");
-    assert_contains(&failing_output, "1. File pattern violation");
     assert_contains(
         &failing_output,
-        "File 'src/lib.rs' does not match the required filename pattern \"main.rs\".",
+        "Rule:     files in file 'src/lib.rs' should have name 'main.rs'",
+    );
+    assert_contains(
+        &failing_output,
+        "1. File 'src/lib.rs' does not match the required filename pattern \"main.rs\".",
+    );
+    assert_contains(
+        &failing_output,
+        "Architecture rules record deliberate design decisions, so usually the right fix is to change the code.",
     );
 }

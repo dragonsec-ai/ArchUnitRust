@@ -32,3 +32,4 @@ rewriting history after released behavior depends on it.
 - [0026: Treat known gaps in selected source as incomplete dependency checks](0026-report-incomplete-dependency-checks.md)
 - [0027: Share source exclusions at the Cargo workspace root](0027-workspace-source-exclusions.md)
 - [0028: Make graph freshness local to one check](0028-per-check-graph-freshness.md)
+- [0029: Explain a failing rule to whoever fixes it](0029-explain-a-failing-rule-to-whoever-fixes-it.md)

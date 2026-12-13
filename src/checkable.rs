@@ -2,7 +2,7 @@
 
 use crate::common::error::ArchUnitError;
 use crate::common::fluentapi::CheckOptions;
-use crate::common::{CheckLogger, GraphExtraction};
+use crate::common::{CheckLogger, GraphExtraction, RuleDescription};
 use crate::violation::Violation;
 
 /// The complete outcome of running one architecture rule.
@@ -64,6 +64,14 @@ pub trait Checkable {
 
     /// Runs the rule with an explicit immutable options bag.
     fn check_with(&self, options: &CheckOptions) -> CheckResult;
+
+    /// Describes a built-in rule for the header of its failure message.
+    ///
+    /// Custom rules keep the default and print no rule statement.
+    #[doc(hidden)]
+    fn rule_description(&self) -> Option<RuleDescription> {
+        None
+    }
 }
 
 impl<T> Checkable for &T
@@ -73,12 +81,16 @@ where
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         (**self).check_with(options)
     }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        (**self).rule_description()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CheckResult, Checkable};
-    use crate::common::{ArchUnitError, CheckOptions, TechnicalError};
+    use crate::common::{ArchUnitError, CheckOptions, RuleDescription, TechnicalError};
 
     struct OptionEchoRule;
 
@@ -120,5 +132,33 @@ mod tests {
 
         require_checkable(&OptionEchoRule);
         assert!(OptionEchoRule.check().is_ok());
+    }
+
+    struct DescribedRule;
+
+    impl Checkable for DescribedRule {
+        fn check_with(&self, _options: &CheckOptions) -> CheckResult {
+            Ok(Vec::new())
+        }
+
+        fn rule_description(&self) -> Option<RuleDescription> {
+            Some(RuleDescription::new("files should have no cycles"))
+        }
+    }
+
+    #[test]
+    fn custom_rules_have_no_description_and_references_forward_described_ones() {
+        let custom: &dyn Checkable = &OptionEchoRule;
+        let borrowed_custom = &custom;
+        let described = &&DescribedRule;
+
+        assert!(custom.rule_description().is_none());
+        assert!(borrowed_custom.rule_description().is_none());
+        assert_eq!(
+            described
+                .rule_description()
+                .map(|description| description.sentence().to_owned()),
+            Some("files should have no cycles".to_owned())
+        );
     }
 }
