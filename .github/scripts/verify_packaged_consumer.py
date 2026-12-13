@@ -83,6 +83,7 @@ def verify(fixture, archive, expected_revision, evidence):
         environment["CARGO_TERM_COLOR"] = "never"
 
         compiler = subprocess.check_output(["rustc", "-vV"], cwd=consumer, text=True)
+        (evidence / "rustc.txt").write_text(compiler, encoding="utf-8")
         host = next(line.removeprefix("host: ") for line in compiler.splitlines() if line.startswith("host: "))
         metadata = run_cargo(
             ["metadata", "--format-version", "1", "--filter-platform", host],
@@ -106,6 +107,21 @@ def verify(fixture, archive, expected_revision, evidence):
         passing = run_cargo(command, consumer, environment, evidence / "passing.log")
         if passing.returncode or "api_does_not_depend_on_persistence ... ok" not in passing.stdout:
             fail_with_log("Expected the fixture's native architecture test to pass.", passing)
+
+        compatibility = run_cargo(
+            ["test", "--locked", "--test", "compatibility"],
+            consumer,
+            environment,
+            evidence / "compatibility.log",
+        )
+        if compatibility.returncode or any(
+            f"{test} ... ok" not in compatibility.stdout
+            for test in (
+                "native_assertion_accepts_a_downstream_object_safe_rule",
+                "json_and_csv_graphs_agree_on_documented_fields",
+            )
+        ):
+            fail_with_log("Expected the downstream compatibility tests to pass.", compatibility)
 
         (consumer / "src" / "api.rs").write_text(FORBIDDEN_API, encoding="utf-8")
         failing = run_cargo(command, consumer, environment, evidence / "failing.log")

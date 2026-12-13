@@ -17,6 +17,9 @@ When a rule fails, the test output shows the files and references responsible.
 
 [Quickstart](#-5-min-quickstart) • [Demo](#-demo) • [Use cases](#-use-cases) • [Examples](#-example-projects) • [Features](#-features) • [Contributing](#-contributing) • [User guide](https://dragonsec-ai.github.io/ArchUnitRust/) • [API reference](https://dragonsec-ai.github.io/ArchUnitRust/api/archunit/)
 
+The [1.x compatibility contract](https://dragonsec-ai.github.io/ArchUnitRust/compatibility.html)
+covers the supported Rust API, analysis defaults, and report formats.
+
 <a id="quickstart"></a>
 
 ## ⚡ 5 min Quickstart

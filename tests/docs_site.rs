@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use regex::Regex;
 
 const DOCS: &str = "docs";
-const PAGES: [(&str, &str, usize); 10] = [
+const PAGES: [(&str, &str, usize); 11] = [
     ("index.md", "ArchUnitRust", 1),
     ("grammar.md", "The grammar", 2),
     ("patterns.md", "Patterns and identifiers", 3),
@@ -14,6 +14,7 @@ const PAGES: [(&str, &str, usize); 10] = [
     ("graph.md", "Dependency-graph reports", 8),
     ("running.md", "Running a rule", 9),
     ("internals.md", "How it works", 10),
+    ("compatibility.md", "Compatibility", 11),
 ];
 
 #[derive(Debug)]

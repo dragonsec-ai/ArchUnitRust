@@ -27,6 +27,8 @@ fn stable_quality_job_enforces_every_static_gate() {
     assert!(quality.contains("RUSTDOCFLAGS: -D warnings"));
     assert!(quality.contains("cargo +stable doc --workspace --all-features --no-deps --locked"));
     assert!(quality.contains("cargo +stable package --locked"));
+    assert!(quality.contains("rustup toolchain install 1.85.0 --profile minimal --no-self-update"));
+    assert!(quality.contains("for toolchain in stable 1.85.0; do"));
     assert!(quality.contains("python3 .github/scripts/verify_packaged_consumer.py"));
 }
 
