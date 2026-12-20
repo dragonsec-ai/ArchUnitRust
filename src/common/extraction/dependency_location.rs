@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn orders_locations_by_source_position() {
-        let mut locations = vec![
+        let mut locations = [
             DependencyLocation::new(7, 2, ImportKind::PathReference, "crate::db::query"),
             DependencyLocation::new(3, 9, ImportKind::Use, "use crate::db::Pool"),
             DependencyLocation::new(3, 5, ImportKind::Use, "use crate::db::Row"),
