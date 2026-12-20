@@ -5,6 +5,33 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-13
+
+### Stable release
+
+- Define the supported [1.x Rust API and report formats](docs/compatibility.md), with Rust 1.85 as the minimum toolchain.
+- Add a [Cargo workspace quickstart](docs/index.md#cargo-workspace-quickstart) and an [upgrade guide from 0.0.4](docs/migration.md). Existing native architecture tests and documented constructor aliases remain supported.
+
+### Changes to rule behavior
+
+- Use a workspace-root `.archignore` to apply the same source exclusions to rules, metrics, and graph reports.
+- Request fresh Rust source with `CheckOptions::with_fresh_graph(true)` for one check while other callers keep their cached graphs.
+- Report dependencies reached through chained crate aliases, including qualified paths whose binding import is ignored.
+- Apply the empty-selection guard to files actually assigned to a layer by first-match precedence.
+- Report incomplete dependency analysis when a selected path crosses a module that could not be read or parsed. Keep any architecture violation already observed.
+- Macro arguments that parse as Rust, the transcribers of `macro_rules!`, attribute arguments
+  written as attribute syntax, including derives inside `cfg_attr`, and paths through a root
+  `extern crate self as name` alias now count as dependencies, so existing rules can find new
+  violations. What cannot be read reliably is skipped: input that does not parse, the input of
+  macros that take text such as `stringify!` or `quote!`, `macro_rules!` matchers, transcriber
+  paths through `self`, `super` or a metavariable, and `crate::name!` calls of exported macros. A
+  relative path in macro or attribute input resolves only from its own module.
+- The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
+  cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
+  long ring of modules cannot overflow the stack.
+
+### Failure messages and evidence
+
 - Every rule terminal accepts `because(reason)`. The reason is printed with every failure of the
   rule; a blank reason is a user error.
 - Failure messages start with the rule (`Rule:`), its reason (`Because:`) and the regular
@@ -20,16 +47,6 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   import is written once per name it imports. `Edge` equality now includes locations.
 - `EmptyTestViolation::alternative_selectors` and `with_alternative_selectors` mark selectors of
   which a subject needs to match only one.
-- Macro arguments that parse as Rust, the transcribers of `macro_rules!`, attribute arguments
-  written as attribute syntax, including derives inside `cfg_attr`, and paths through a root
-  `extern crate self as name` alias now count as dependencies, so existing rules can find new
-  violations. What cannot be read reliably is skipped: input that does not parse, the input of
-  macros that take text such as `stringify!` or `quote!`, `macro_rules!` matchers, transcriber
-  paths through `self`, `super` or a metavariable, and `crate::name!` calls of exported macros. A
-  relative path in macro or attribute input resolves only from its own module.
-- The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
-  cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
-  long ring of modules cannot overflow the stack.
 - `ColorChoice::Auto` ignores an empty `NO_COLOR` and honors `FORCE_COLOR` (`0` or `false` turns
   colors off).
 
@@ -87,7 +104,7 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Conditional compilation branches are modeled as a conservative union.
 - Dependency nodes are source files rather than individual Rust items.
 
-[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v1.0.0...HEAD
 [0.0.1]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.1
 
 [0.0.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.2
@@ -105,3 +122,5 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 [0.0.8]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.8
 
 [0.0.9]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.9
+
+[1.0.0]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v1.0.0
