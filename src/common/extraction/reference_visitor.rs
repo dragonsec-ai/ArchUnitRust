@@ -51,6 +51,14 @@ const KEYWORDS: [&str; 44] = [
 /// Stands for `$crate` while a `use` declaration of a transcriber is parsed.
 const DOLLAR_CRATE: &str = "__archunit_dollar_crate";
 
+/// How deeply delimited groups may nest in macro input, a `macro_rules!` body or attribute
+/// arguments for them to be read.
+///
+/// `syn` parses and visits such input recursively. In a debug build, about 60 nested functions or
+/// 140 nested arrays exhaust the 2 MiB stack of a test thread, while macro input in real code
+/// rarely nests more than a dozen levels. Deeper input is skipped like input that does not parse.
+const MAX_INPUT_NESTING: usize = 24;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VisitedReference {
     pub segments: Vec<String>,
@@ -303,16 +311,12 @@ impl ReferenceVisitor {
         }
         if path.is_ident("cfg_attr") {
             // The first argument is the predicate; the others are conditionally applied attributes.
-            if let Meta::List(list) = meta {
-                if let Ok(metas) =
-                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                {
-                    self.within(ReferenceOrigin::MacroInput, |visitor| {
-                        for meta in metas.iter().skip(1) {
-                            visitor.record_attribute(meta);
-                        }
-                    });
-                }
+            if let Some(metas) = nested_metas(meta) {
+                self.within(ReferenceOrigin::MacroInput, |visitor| {
+                    for meta in metas.iter().skip(1) {
+                        visitor.record_attribute(meta);
+                    }
+                });
             }
             return;
         }
@@ -331,10 +335,8 @@ impl ReferenceVisitor {
     fn record_attribute_arguments(&mut self, meta: &Meta) {
         match meta {
             Meta::Path(_) => {}
-            Meta::List(list) => {
-                if let Ok(nested) =
-                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                {
+            Meta::List(_) => {
+                if let Some(nested) = nested_metas(meta) {
                     for meta in &nested {
                         self.record_path(meta.path(), ImportKind::PathReference);
                         self.record_attribute_arguments(meta);
@@ -347,6 +349,9 @@ impl ReferenceVisitor {
 
     /// Reads a `macro_rules!` definition, which `#[macro_export]` makes callable from other crates.
     fn record_macro_definition(&mut self, body: TokenStream, exported: bool) {
+        if nests_too_deeply(&body) {
+            return;
+        }
         let enclosing = self.call_site_crate;
         self.call_site_crate = enclosing || exported;
         self.within(ReferenceOrigin::MacroTemplate, |visitor| {
@@ -525,6 +530,38 @@ fn declares_module_items(statement: &Stmt) -> bool {
         statement,
         Stmt::Item(Item::Use(_) | Item::Macro(_)) | Stmt::Macro(_)
     )
+}
+
+/// Parses the attributes listed in `meta`, as in `cfg_attr(test, derive(Debug))`, unless they nest
+/// too deeply to be read.
+fn nested_metas(meta: &Meta) -> Option<Punctuated<Meta, Token![,]>> {
+    let Meta::List(list) = meta else {
+        return None;
+    };
+    if nests_too_deeply(&list.tokens) {
+        return None;
+    }
+    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()
+}
+
+/// Returns whether delimited groups nest deeper than [`MAX_INPUT_NESTING`] in `tokens`.
+///
+/// The depth is measured without recursion, since the input can nest deeply enough to exhaust
+/// the stack.
+fn nests_too_deeply(tokens: &TokenStream) -> bool {
+    let mut pending = vec![(tokens.clone(), 0)];
+    while let Some((stream, depth)) = pending.pop() {
+        for tree in stream {
+            if let TokenTree::Group(group) = tree {
+                if depth == MAX_INPUT_NESTING {
+                    return true;
+                }
+                pending.push((group.stream(), depth + 1));
+            }
+        }
+    }
+    false
 }
 
 fn parse_items(input: ParseStream) -> syn::Result<Vec<Item>> {
@@ -813,7 +850,7 @@ impl<'ast> Visit<'ast> for ReferenceVisitor {
         if !calls_exported_macro(&node.path) {
             self.record_path(&node.path, ImportKind::MacroReference);
         }
-        if takes_code(&node.path) {
+        if takes_code(&node.path) && !nests_too_deeply(&node.tokens) {
             self.within(ReferenceOrigin::MacroInput, |visitor| {
                 visitor.visit_macro_input(node.tokens.clone());
             });
@@ -827,9 +864,11 @@ impl<'ast> Visit<'ast> for ReferenceVisitor {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use syn::Item;
 
-    use super::references_in_item;
+    use super::{MAX_INPUT_NESTING, references_in_item};
     use crate::common::{
         ImportKind,
         extraction::dependency::ReferenceOrigin::{self, MacroInput, MacroTemplate, Source},
@@ -1053,6 +1092,47 @@ mod tests {
                 written_in("serde_json::json", Source),
             ]
         );
+    }
+
+    #[test]
+    fn reads_macro_input_only_up_to_the_nesting_limit() {
+        let tables = |depth: usize| {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            format!("fn tables() {{ let _ = vec![{open}crate::db::ROWS{close}]; }}")
+        };
+
+        assert_eq!(
+            written(&tables(MAX_INPUT_NESTING)),
+            [written_in("crate::db::ROWS", MacroInput)]
+        );
+        assert!(written(&tables(MAX_INPUT_NESTING + 1)).is_empty());
+    }
+
+    #[test]
+    fn skips_deeply_nested_input_without_exhausting_a_test_thread() {
+        let (open, close) = ("[".repeat(600), "]".repeat(600));
+        let source = format!(
+            "mod nested {{
+    fn read() {{
+        let _ = vec![{open}crate::db::ROWS{close}];
+    }}
+    macro_rules! template {{
+        () => {{ {open}$crate::db::ROWS{close} }};
+    }}
+    #[tracing::instrument(fields(rows = {open}crate::db::ROWS{close}))]
+    fn traced() {{}}
+}}"
+        );
+
+        // The stack of a libtest test thread, which such input used to overflow.
+        let references = thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || written(&source))
+            .expect("a thread with the stack of a test thread should start")
+            .join()
+            .expect("deeply nested input should not exhaust the stack");
+
+        assert_eq!(references, [written_in("tracing::instrument", Source)]);
     }
 
     #[test]

@@ -22,10 +22,11 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Macro arguments that parse as Rust, the transcribers of `macro_rules!`, attribute arguments
   written as attribute syntax, including derives inside `cfg_attr`, and paths through a root
   `extern crate self as name` alias now count as dependencies, so existing rules can find new
-  violations. What cannot be read reliably is skipped: input that does not parse, the input of
-  macros that take text such as `stringify!` or `quote!`, `macro_rules!` matchers, transcriber
-  paths through `self`, `super` or a metavariable, and `crate::name!` calls of exported macros. A
-  relative path in macro or attribute input resolves only from its own module.
+  violations. What cannot be read reliably is skipped: input that does not parse or that nests
+  brackets more than 24 levels deep, the input of macros that take text such as `stringify!` or
+  `quote!`, `macro_rules!` matchers, transcriber paths through `self`, `super` or a metavariable,
+  and `crate::name!` calls of exported macros. A relative path in macro or attribute input
+  resolves only from its own module.
 - The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
   cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
   long ring of modules cannot overflow the stack.
