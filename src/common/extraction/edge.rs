@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+};
 
 use super::identifier::normalize_identifier;
 use super::{DependencyLocation, ImportKind, ImportKindSet};
@@ -7,7 +10,10 @@ use super::{DependencyLocation, ImportKind, ImportKindSet};
 ///
 /// Internal endpoints are normalized workspace-relative file identifiers. When [`Self::external`]
 /// is true, `target` is instead the Cargo-visible crate name used in source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing ignore [`Self::locations`], so an extracted edge equals the edge that
+/// [`Self::new`] builds for the same endpoints, classification and import kinds.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Edge {
     /// The internal file containing the dependency syntax.
@@ -20,7 +26,8 @@ pub struct Edge {
     pub import_kinds: ImportKindSet,
     /// Every written reference that produced this edge, in source order.
     ///
-    /// Marker self-edges and edges built without source positions have none.
+    /// Marker self-edges and edges built without source positions have none. Equality and
+    /// hashing ignore them.
     pub locations: Vec<DependencyLocation>,
 }
 
@@ -86,6 +93,30 @@ impl Edge {
     pub fn is_self_edge(&self) -> bool {
         self.source == self.target
     }
+
+    /// Returns the fields that identify the dependency, which are all except its locations.
+    fn identity(&self) -> (&str, &str, bool, &ImportKindSet) {
+        (
+            &self.source,
+            &self.target,
+            self.external,
+            &self.import_kinds,
+        )
+    }
+}
+
+impl PartialEq for Edge {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for Edge {}
+
+impl Hash for Edge {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
 }
 
 impl fmt::Display for Edge {
@@ -104,6 +135,8 @@ impl fmt::Display for Edge {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::Edge;
     use crate::common::{DependencyLocation, ImportKind};
 
@@ -164,10 +197,19 @@ mod tests {
 
         assert_eq!(edge.locations, [import, query]);
         assert!(self_edge.locations.is_empty());
-        assert_ne!(
-            edge,
-            Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use])
-        );
+    }
+
+    #[test]
+    fn equality_and_hashing_ignore_locations() {
+        let location = DependencyLocation::new(3, 5, ImportKind::Use, "use crate::db::Pool");
+        let built = Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::Use]);
+        let extracted = built.clone().with_locations([location]);
+        let re_export = Edge::new("src/api.rs", "src/db.rs", false, [ImportKind::PubUse]);
+
+        assert_eq!(extracted, built);
+        assert!(HashSet::from([extracted.clone()]).contains(&built));
+        assert_ne!(extracted, re_export);
+        assert!(!HashSet::from([extracted]).contains(&re_export));
     }
 
     #[test]

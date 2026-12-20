@@ -77,7 +77,8 @@ fn normalize_projected_edges(edges: &[ProjectedEdge]) -> Vec<ProjectedEdge> {
         .into_iter()
         .map(|((source, target), mut raw_edges)| {
             raw_edges.sort_by(compare_raw_edges);
-            raw_edges.dedup();
+            // Edge equality ignores locations, so compare every field to keep distinct evidence.
+            raw_edges.dedup_by(|left, right| compare_raw_edges(left, right).is_eq());
             ProjectedEdge::new(source, target, raw_edges)
         })
         .collect()
@@ -243,8 +244,13 @@ mod tests {
         );
 
         let cycles = project_cycles(&[forward, reverse]);
+        let lines = cycles[0][0]
+            .cumulated_edges
+            .iter()
+            .flat_map(|edge| edge.locations.iter().map(|location| location.line))
+            .collect::<Vec<_>>();
 
-        assert_eq!(cycles[0][0].cumulated_edges, [located(1), located(2)]);
+        assert_eq!(lines, [1, 2]);
     }
 
     #[test]

@@ -44,7 +44,7 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   a component, as its rule does.
 - `DependencyLocation`, `Edge::locations`, `Edge::with_locations`, `DependencyReference::column`
   and `DependencyReference::written` expose where and how each dependency is written. A grouped
-  import is written once per name it imports. `Edge` equality now includes locations.
+  import is written once per name it imports. `Edge` equality and hashing ignore locations.
 - `EmptyTestViolation::alternative_selectors` and `with_alternative_selectors` mark selectors of
   which a subject needs to match only one.
 - `ColorChoice::Auto` ignores an empty `NO_COLOR` and honors `FORCE_COLOR` (`0` or `false` turns

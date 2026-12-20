@@ -82,6 +82,15 @@ fn paths_in_macros_attributes_and_root_aliases_become_located_edges() {
 }
 
 #[test]
+fn located_edges_equal_edges_built_without_locations() {
+    let edges = graph_edges();
+    let billing = |kind| Edge::new("src/billing.rs", "src/checkout.rs", false, [kind]);
+
+    assert!(edges.contains(&billing(ImportKind::PathReference)));
+    assert!(!edges.contains(&billing(ImportKind::Use)));
+}
+
+#[test]
 fn a_cycle_closed_only_by_a_println_argument_fails_with_both_references() {
     let rule = project_files_in(fixture_root())
         .in_path("src/**")
