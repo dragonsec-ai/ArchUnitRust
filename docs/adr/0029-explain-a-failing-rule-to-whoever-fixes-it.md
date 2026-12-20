@@ -81,6 +81,10 @@ A missed one only weakens a rule. So precision comes before recall:
   as macro input; `cfg`, `doc`, and lint attributes are skipped.
 - A relative path in macro or attribute input resolves only from its own module, never through
   the crate-root fallback.
+- Macro input, `macro_rules!` bodies, and attribute arguments that nest brackets more than 24
+  levels deep are skipped. `syn` parses and visits them recursively, and in a debug build about
+  140 nested arrays exhaust the 2 MiB stack of a test thread. Real macro input rarely nests more
+  than a dozen levels.
 - `gen` is an ordinary path segment: before edition 2024 it is a name, and from edition 2024 on it
   cannot precede `::`.
 
@@ -130,7 +134,8 @@ overflows the 2 MiB stack of a test thread.
 - Rules can now fail on references in macro input, `macro_rules!` transcribers, and attribute
   arguments, and such paths can add unknown-reference diagnostics. Dependencies that only macro
   expansion reveals stay invisible, such as a transcriber's `use` with a metavariable.
-- `Edge` equality includes locations. A hand-built edge has none until `with_locations` adds them.
+- `Edge` equality and hashing ignore locations, so an edge built with `Edge::new` equals the
+  extracted edge. A hand-built edge has no locations until `with_locations` adds them.
 - A failing cycle rule reports fewer cycles. Its message stays short for dense tangles, and fixing
   the listed cycles can reveal further ones on the next run.
 

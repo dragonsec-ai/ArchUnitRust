@@ -55,6 +55,8 @@ fails a correct project, so a construct that cannot be read reliably is skipped:
   skipped.
 - A relative path in macro or attribute input resolves only from the module it is written in. It
   never falls back to the crate root, as the paths of the surrounding code can.
+- Macro input, `macro_rules!` bodies, and attribute arguments that nest brackets more than 24
+  levels deep are skipped, because reading them recursively could exhaust the stack.
 
 Every reference keeps the line and column where it is written and its text as written: an import
 with its visibility, glob, and rename, such as `pub(crate) use tokio::sync::*`, and a transcriber
