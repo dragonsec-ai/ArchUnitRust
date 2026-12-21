@@ -28,6 +28,11 @@ fn source_is_acyclic() {
 
 Any Rust test framework that recognizes assertion panics needs no additional adapter or setup.
 
+A failing rule's message states the rule, the reason given with `because`, the regular expression
+compiled from each glob, and the `file:line:column` of every offending reference. By default,
+colors appear only on a terminal. A non-empty `NO_COLOR` turns them off, `FORCE_COLOR` turns them
+on (`0` or `false` turns them off), and `TERM=dumb` and `CI=true` turn them off.
+
 ## As structured data
 
 Every terminal implements the object-safe `Checkable` contract:

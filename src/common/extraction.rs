@@ -1,5 +1,6 @@
 mod cargo_project;
 mod dependency;
+mod dependency_location;
 mod edge;
 mod enumerate_source_files;
 mod extract_dependencies;
@@ -24,6 +25,7 @@ pub use dependency::{
     DependencyExtraction, DependencyReference, DependencyTarget, ExtractionDiagnostic,
     ExtractionDiagnosticKind,
 };
+pub use dependency_location::DependencyLocation;
 pub use edge::Edge;
 pub use enumerate_source_files::{DEFAULT_EXCLUDED_DIRECTORIES, enumerate_source_files};
 pub use extract_dependencies::extract_dependencies;

@@ -1,9 +1,10 @@
 use crate::checkable::{execute_logged_check, finish_dependency_check};
+use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, ProjectLocator, UserError, extract_graph_with_options,
-        gather_empty_test_violations, locate_project_from,
+        ArchUnitError, CheckOptions, ProjectLocator, RuleDescription, UserError,
+        extract_graph_with_options, gather_empty_test_violations, locate_project_from,
     },
     slices::{
         DiagramAdherenceOptions, PlantUmlParser, SliceProjection,
@@ -22,6 +23,7 @@ pub struct DiagramSliceCondition {
     diagram_source: DiagramSource,
     options: DiagramAdherenceOptions,
     configuration_error: Option<SliceConfigurationError>,
+    rationale: RuleRationale,
 }
 
 impl DiagramSliceCondition {
@@ -36,7 +38,16 @@ impl DiagramSliceCondition {
             diagram_source,
             options,
             configuration_error,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns where Cargo project discovery begins.
@@ -79,6 +90,7 @@ impl DiagramSliceCondition {
 impl Checkable for DiagramSliceCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("slices.diagram-adherence", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = self.first_configuration_error() {
                 return Err(error.to_archunit_error());
             }
@@ -93,7 +105,7 @@ impl Checkable for DiagramSliceCondition {
             let empty = gather_empty_test_violations(
                 &labels,
                 "slices",
-                &[],
+                self.projection().selectors(),
                 false,
                 options.allows_empty_tests(),
             );
@@ -122,6 +134,29 @@ impl Checkable for DiagramSliceCondition {
                 })
             })
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subject = self.projection().subject_phrase();
+        let diagram = self.diagram_source.path().map_or_else(
+            || "the inline PlantUML diagram".to_owned(),
+            |path| format!("diagram '{}'", path.display()),
+        );
+        let mut sentence = format!("{subject} should adhere to {diagram}");
+        let ignored = match (
+            self.options.ignore_orphan_slices,
+            self.options.ignore_external_slices,
+        ) {
+            (true, true) => ", ignoring orphan and external slices",
+            (true, false) => ", ignoring orphan slices",
+            (false, true) => ", ignoring external slices",
+            (false, false) => "",
+        };
+        sentence.push_str(ignored);
+        let description = RuleDescription::new(sentence)
+            .with_filters(self.projection().selectors())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }
 

@@ -52,6 +52,11 @@ impl Filter {
         self.target
     }
 
+    /// Returns whether a matching candidate is selected, rather than a non-matching one.
+    pub(crate) const fn is_matching(&self) -> bool {
+        self.matching
+    }
+
     /// Returns hard exclusions in declaration order.
     #[must_use]
     pub fn exclusions(&self) -> &[Filter] {

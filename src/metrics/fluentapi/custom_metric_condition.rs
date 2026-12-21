@@ -1,12 +1,13 @@
 use crate::checkable::execute_logged_check;
+use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
-    common::{CheckOptions, gather_empty_test_violations},
+    common::{CheckOptions, RuleDescription, gather_empty_test_violations},
     metrics::{CustomMetricViolation, TypeInfo},
     violation::Violation,
 };
 
-use super::CustomMetricSelection;
+use super::{CustomMetricSelection, builder::measured_subjects};
 
 /// Executable user-defined metric predicate over selected Rust types.
 #[derive(Debug, Clone)]
@@ -14,6 +15,7 @@ use super::CustomMetricSelection;
 pub struct CustomMetricCondition<Calculation, Predicate> {
     selection: CustomMetricSelection<Calculation>,
     predicate: Predicate,
+    rationale: RuleRationale,
 }
 
 impl<Calculation, Predicate> CustomMetricCondition<Calculation, Predicate>
@@ -27,7 +29,16 @@ where
         Self {
             selection,
             predicate,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the custom metric name.
@@ -50,6 +61,7 @@ where
 {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("metrics.custom-predicate", options, |logger| {
+            self.rationale.validate()?;
             logger.log_progress("selecting custom metric types")?;
             let types = self.selection.selected_types_with(options)?;
             logger.log_progress(format!("metric types={}", types.len()))?;
@@ -79,5 +91,15 @@ where
             }
             Ok(violations)
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subjects = measured_subjects("metric types", self.selection.filters());
+        let metric_name = self.selection.name();
+        let sentence = format!("{subjects} should satisfy the given predicate on {metric_name}");
+        let description = RuleDescription::new(sentence)
+            .with_filters(self.selection.filters())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }

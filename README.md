@@ -21,7 +21,8 @@ The [1.x compatibility contract](https://dragonsec-ai.github.io/ArchUnitRust/com
 covers the supported Rust API, analysis defaults, and report formats.
 See the [Cargo workspace quickstart](https://dragonsec-ai.github.io/ArchUnitRust/#cargo-workspace-quickstart)
 for a two-crate example and the [upgrade guide](https://dragonsec-ai.github.io/ArchUnitRust/migration.html)
-when moving from 0.0.4.
+when moving from 0.0.4. Paths inside macros and attributes now count as dependencies, so an
+upgrade can report new violations, and failure messages have a new format.
 
 <a id="quickstart"></a>
 
@@ -57,11 +58,15 @@ fn api_does_not_reach_database() {
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
-        .in_path("src/database/**");
+        .in_path("src/database/**")
+        .because("handlers reach the database only through the application layer");
 
     assert_passes!(rule);
 }
 ```
+
+`because` is optional. It says why the rule exists, and the reason is printed with every failure
+of the rule.
 
 ### Run locally and in CI
 
@@ -82,6 +87,22 @@ cargo test --workspace
 ```
 
 See [the failure output](#-reading-a-test-failure) for a handler that calls the database directly.
+
+### Architecture tests and coding agents
+
+A coding agent sees a failing rule like any other failing test: the rule, its reason and the
+`file:line:column` of every offending reference. To make an agent aware of the rules before it
+writes code, add a note to your `AGENTS.md` (or `CLAUDE.md`, ...), for example:
+
+```markdown
+## Architecture rules
+
+- Architecture tests (ArchUnitRust) in `tests/architecture.rs` record deliberate design decisions, such as which modules may depend on which. They run with the normal test suite (`cargo test`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
+```
+
+Adapt the path and the command to your project. Give each rule a reason with `because`: whoever
+fixes a violation, person or agent, then sees why the rule exists.
 
 <a id="demo"></a>
 
@@ -125,6 +146,11 @@ fn services_are_cycle_free() {
     assert_passes!(rule);
 }
 ```
+
+A failing cycle rule lists the shortest cycle through each file that is part of a cycle, with the
+reference behind every step. A few modules that `use super::*` and call each other can form
+thousands of overlapping cycles, so not every possible cycle is listed. Fix the listed ones and run
+the rule again.
 
 ### Named layer policies
 
@@ -575,14 +601,28 @@ reported before Cargo project discovery.
 ## 📢 Reading a Test Failure
 
 If a handler in `src/api/mod.rs` calls `crate::database::query()` in `src/database/mod.rs`,
-the assertion reports the dependency and the kind of reference that introduced it.
+the quickstart rule fails with the rule, its reason, and the line and column of the call:
 
 ```text
 Found 1 architecture violation:
 
-  1. File dependency violation
-     File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'. Evidence: src/api/mod.rs -> src/database/mod.rs [path_reference].
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database/**'
+Because:  handlers reach the database only through the application layer
+Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
+          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
+
+  1. File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'.
+     src/api/mod.rs:2:5 -> src/database/mod.rs   crate::database::query
+
+Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
 ```
+
+Patterns appear as you wrote them. `Compiled:` shows the regular expression each glob was compiled
+to, which helps when a pattern does not match what you expect. Every reference is listed as it is
+written: an import with its visibility, glob and rename, such as `pub(crate) use tokio::sync::*`,
+and a path in a `macro_rules!` body with its `$crate::` prefix. A text search for it finds the line,
+also inside `println!`, `vec!` or a `#[derive(...)]`. A grouped import is listed once per name it
+imports.
 
 ### Testing and framework-neutral results
 
@@ -611,9 +651,11 @@ let result = ResultFactory::from_violations_with_options(&violations, &display);
 assert_eq!(result.passed, violations.is_empty());
 ```
 
-`ColorChoice::Auto` is the default and respects terminal capability, `NO_COLOR`, `TERM=dumb`, and
-`CI=true`; `Always` and `Never` make output deterministic. The assertion macro uses these same
-factories, so message formatting does not drift between integrations.
+`ColorChoice::Auto` is the default and colors output only for a terminal, so logs and coding agents
+get plain text. A non-empty `NO_COLOR` turns colors off, `FORCE_COLOR` turns them on
+(`FORCE_COLOR=0` or `false` turns them off), and `TERM=dumb` and `CI=true` turn them off. `Always`
+and `Never` make output deterministic. The assertion macro uses these same factories, so message
+formatting does not drift between integrations.
 
 The graph model is also available directly:
 
@@ -731,10 +773,22 @@ resolving those expressions.
 
 ### Known limitations
 
-The dependency graph has one node per source file. The extractor reads Rust syntax and combines
-all `cfg` branches, so it can report a dependency that is absent on a particular target. It skips
-macro expansion and build-script-generated source. A file that fails to parse produces a diagnostic
-and is skipped. See [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
+The dependency graph has one node per source file. The extractor reads Rust syntax and combines all
+`cfg` branches, so it can report a dependency that is absent on a particular target. It does not
+expand macros. It reads macro arguments that parse as Rust, the transcribers of `macro_rules!`
+(paths through `$crate::`, or through `crate::` in a macro that is not exported, and paths into
+other crates), and attribute arguments written as attribute syntax, such as `#[derive(...)]`. A
+relative path there resolves only from the module it is written in. Because a false dependency fails
+a correct project, it skips what it cannot read reliably: input that does not parse or nests
+brackets more than 24 levels deep, the input of macros that take text such as `stringify!`,
+`concat!` or `quote!`, `macro_rules!` matchers, and transcriber paths that start with `self::` or
+`super::` or continue with a metavariable. It cannot see paths written inside strings, such as
+`#[serde(with = "crate::codec")]`, files pulled in with `include!` or declared with `mod` inside a
+macro call such as `cfg_if!`, module paths set by `#[cfg_attr(..., path = "...")]`, or code
+generated by macros and build scripts. A path into another crate of the workspace leads to that
+crate's root file rather than to the module it names. A file that fails to parse produces a
+diagnostic and is skipped. See
+[how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
 
 ### Executable self-architecture
 

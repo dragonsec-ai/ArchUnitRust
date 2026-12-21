@@ -1,9 +1,10 @@
 use crate::checkable::{execute_logged_check, finish_dependency_check};
+use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        CheckOptions, ProjectLocator, extract_graph_with_options, gather_empty_test_violations,
-        locate_project_from,
+        CheckOptions, ProjectLocator, RuleDescription, extract_graph_with_options,
+        gather_empty_test_violations, locate_project_from,
     },
     slices::{SliceProjection, gather_forbidden_slice_dependency_violations},
     violation::Violation,
@@ -19,6 +20,7 @@ pub struct ForbiddenSliceDependencyCondition {
     source_slice: String,
     target_slice: String,
     configuration_error: Option<SliceConfigurationError>,
+    rationale: RuleRationale,
 }
 
 impl ForbiddenSliceDependencyCondition {
@@ -39,7 +41,16 @@ impl ForbiddenSliceDependencyCondition {
             source_slice,
             target_slice,
             configuration_error,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the directed source slice named by the rule.
@@ -82,6 +93,7 @@ impl ForbiddenSliceDependencyCondition {
 impl Checkable for ForbiddenSliceDependencyCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("slices.dependencies", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = self.first_configuration_error() {
                 return Err(error.to_archunit_error());
             }
@@ -96,7 +108,7 @@ impl Checkable for ForbiddenSliceDependencyCondition {
             let empty = gather_empty_test_violations(
                 &labels,
                 "slices",
-                &[],
+                self.projection().selectors(),
                 true,
                 options.allows_empty_tests(),
             );
@@ -120,6 +132,18 @@ impl Checkable for ForbiddenSliceDependencyCondition {
                     .is_some_and(|slice| slice == self.source_slice())
             })
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subject = self.projection().subject_phrase();
+        let sentence = format!(
+            "{subject} should not contain a dependency from '{}' to '{}'",
+            self.source_slice, self.target_slice
+        );
+        let description = RuleDescription::new(sentence)
+            .with_filters(self.projection().selectors())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }
 

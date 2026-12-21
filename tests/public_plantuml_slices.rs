@@ -89,9 +89,14 @@ fn strict_diagram_reports_disallowed_internal_dependency_with_rust_evidence() {
     assert_eq!(violation.rule, SliceDependencyRule::AdhereToDiagram);
     assert!(!violation.is_negated);
     assert_eq!(violation.dependency.cumulated_edges.len(), 1);
+    let formatted = ViolationFactory::from_violation(&violations[0]);
     assert_eq!(
-        ViolationFactory::from_violation(&violations[0]).details,
-        "Slice 'api' depends on slice 'database', which is not allowed by the architecture diagram. Evidence: src/api/mod.rs -> src/database/repository.rs [use]."
+        formatted.message,
+        "Slice 'api' depends on slice 'database', which is not allowed by the architecture diagram."
+    );
+    assert_eq!(
+        formatted.details,
+        "src/api/mod.rs:2:1 -> src/database/repository.rs   use crate::database::repository::Repository"
     );
 }
 

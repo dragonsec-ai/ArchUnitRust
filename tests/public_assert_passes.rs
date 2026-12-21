@@ -18,6 +18,20 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
     )
 }
 
+/// Removes ANSI styling, which the macro applies when the test runs in a terminal.
+fn plain(message: &str) -> String {
+    let mut plain = String::new();
+    let mut characters = message.chars();
+    while let Some(character) = characters.next() {
+        if character == '\x1b' {
+            characters.by_ref().find(|code| *code == 'm');
+        } else {
+            plain.push(character);
+        }
+    }
+    plain
+}
+
 #[test]
 fn default_macro_accepts_an_inline_rule_and_a_trait_object() {
     assert_passes!(
@@ -55,17 +69,25 @@ fn architecture_violations_raise_one_shared_numbered_assertion_message() {
     let rule = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should()
-        .have_name("model.rs");
+        .have_name("model.rs")
+        .because("the API module is named after its model");
 
     let panic = panic::catch_unwind(|| assert_passes!(rule))
         .expect_err("violating architecture rule should fail the assertion");
-    let message = panic_message(panic.as_ref());
+    let message = plain(panic_message(panic.as_ref()));
 
-    assert!(message.contains("Found 1 architecture violation:"));
-    assert!(message.contains("1. File pattern violation"));
-    assert!(message.contains(
-        "File 'crates/app/source/api.rs' does not match the required filename pattern \"model.rs\"."
-    ));
+    assert_eq!(
+        message,
+        r#"Found 1 architecture violation:
+
+Rule:     files in file 'crates/app/source/api.rs' should have name 'model.rs'
+Because:  the API module is named after its model
+Compiled: 'model.rs' = /\A(?:model\.rs)\z/
+
+  1. File 'crates/app/source/api.rs' does not match the required filename pattern "model.rs".
+
+Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix."#
+    );
 }
 
 #[test]

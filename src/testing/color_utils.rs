@@ -24,11 +24,21 @@ pub struct ColorUtils;
 
 impl ColorUtils {
     /// Returns whether automatic color detection currently permits ANSI styling.
+    ///
+    /// A non-empty `NO_COLOR` disables color. Otherwise `FORCE_COLOR` decides when it is set:
+    /// `0` or `false` disables color and any other value enables it. Without either variable,
+    /// color requires standard output to be a terminal and is disabled by `TERM=dumb` and
+    /// `CI=true`.
     #[must_use]
     pub fn supports_color() -> bool {
+        let variable =
+            |name: &str| env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+        let no_color = variable("NO_COLOR");
+        let force_color = variable("FORCE_COLOR");
         automatic_color_supported(
             io::stdout().is_terminal(),
-            env::var_os("NO_COLOR").is_some(),
+            no_color.as_deref(),
+            force_color.as_deref(),
             env::var("TERM").ok().as_deref(),
             env::var("CI").ok().as_deref(),
         )
@@ -109,12 +119,18 @@ fn colorize(text: &str, code: &str, choice: ColorChoice) -> String {
 
 fn automatic_color_supported(
     is_terminal: bool,
-    no_color: bool,
+    no_color: Option<&str>,
+    force_color: Option<&str>,
     term: Option<&str>,
     ci: Option<&str>,
 ) -> bool {
+    if no_color.is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    if let Some(force_color) = force_color {
+        return force_color != "0" && !force_color.eq_ignore_ascii_case("false");
+    }
     is_terminal
-        && !no_color
         && !term.is_some_and(|value| value.eq_ignore_ascii_case("dumb"))
         && !ci.is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
@@ -142,21 +158,64 @@ mod tests {
 
     #[test]
     fn automatic_detection_requires_a_capable_terminal_and_respects_opt_outs() {
-        assert!(automatic_color_supported(true, false, Some("xterm"), None));
-        assert!(!automatic_color_supported(
-            false,
-            false,
-            Some("xterm"),
-            None
-        ));
-        assert!(!automatic_color_supported(true, true, Some("xterm"), None));
-        assert!(!automatic_color_supported(true, false, Some("dumb"), None));
+        let xterm = Some("xterm");
+
+        assert!(automatic_color_supported(true, None, None, xterm, None));
+        assert!(!automatic_color_supported(false, None, None, xterm, None));
         assert!(!automatic_color_supported(
             true,
-            false,
-            Some("xterm"),
+            Some("1"),
+            None,
+            xterm,
+            None
+        ));
+        assert!(!automatic_color_supported(
+            true,
+            None,
+            None,
+            Some("dumb"),
+            None
+        ));
+        assert!(!automatic_color_supported(
+            true,
+            None,
+            None,
+            xterm,
             Some("true")
         ));
+        assert!(automatic_color_supported(true, Some(""), None, xterm, None));
+    }
+
+    #[test]
+    fn force_color_overrides_terminal_detection_but_not_no_color() {
+        let xterm = Some("xterm");
+
+        for enabled in ["1", "true", "3", ""] {
+            assert!(
+                automatic_color_supported(false, None, Some(enabled), xterm, None),
+                "FORCE_COLOR={enabled:?}"
+            );
+            assert!(automatic_color_supported(
+                false,
+                None,
+                Some(enabled),
+                Some("dumb"),
+                Some("true")
+            ));
+            assert!(!automatic_color_supported(
+                true,
+                Some("1"),
+                Some(enabled),
+                xterm,
+                None
+            ));
+        }
+        for disabled in ["0", "false", "FALSE"] {
+            assert!(
+                !automatic_color_supported(true, None, Some(disabled), xterm, None),
+                "FORCE_COLOR={disabled:?}"
+            );
+        }
     }
 
     #[test]

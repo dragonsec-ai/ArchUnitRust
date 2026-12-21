@@ -20,7 +20,11 @@ where
     R: Checkable + ?Sized,
 {
     match rule.check_with(check_options) {
-        Ok(violations) => ResultFactory::from_violations_with_options(&violations, result_options),
+        Ok(violations) => ResultFactory::from_described_violations(
+            rule.rule_description().as_ref(),
+            &violations,
+            result_options,
+        ),
         Err(error) => ResultFactory::from_error_with_options(&error, result_options),
     }
 }

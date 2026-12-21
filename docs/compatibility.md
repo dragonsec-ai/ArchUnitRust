@@ -86,10 +86,10 @@ text, and the presentation of HTML and diagrams can evolve.
 The short constructors remain available alongside the `project_*` constructors. For explicit
 project paths, `Path::new("workspace")` works across every rule family, including metrics.
 Existing rules can keep their selectors and terminals. Revisit any rule that depended on an
-ignored alias dropping a later qualified dependency, a shadowed layer passing an empty policy,
-or incomplete analysis returning a clean result. A workspace `.archignore` can narrow the
-sources a rule sees. If a custom runner edits source between checks, opt into a fresh graph for
-the checks that need it.
+ignored alias dropping a later qualified dependency, macro and attribute input going unread, a
+shadowed layer passing an empty policy, or incomplete analysis returning a clean result. A
+workspace `.archignore` can narrow the sources a rule sees. If a custom runner edits source
+between checks, opt into a fresh graph for the checks that need it.
 
 ## Release verification
 

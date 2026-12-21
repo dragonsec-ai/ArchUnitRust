@@ -18,8 +18,8 @@ FORBIDDEN_API = '''pub fn health() -> &'static str {
 }
 '''
 EXPECTED_EVIDENCE = (
-    "File 'src/api.rs' depends on forbidden file 'src/persistence.rs'. "
-    "Evidence: src/api.rs -> src/persistence.rs [path_reference]."
+    "1. File 'src/api.rs' depends on forbidden file 'src/persistence.rs'.\n"
+    "     src/api.rs:2:20 -> src/persistence.rs   crate::persistence::schema_version\n"
 )
 FORBIDDEN_WORKSPACE_API = '''pub fn health() -> &'static str {
     let _version = storage::schema_version();
@@ -27,9 +27,8 @@ FORBIDDEN_WORKSPACE_API = '''pub fn health() -> &'static str {
 }
 '''
 WORKSPACE_EVIDENCE = (
-    "Layer 'api' depends on forbidden layer 'storage'. "
-    "File dependency: 'crates/service/src/api.rs' -> 'crates/storage/src/lib.rs'. "
-    "Evidence: crates/service/src/api.rs -> crates/storage/src/lib.rs [path_reference]."
+    "1. Layer 'api' depends on forbidden layer 'storage'.\n"
+    "     crates/service/src/api.rs:2:20 -> crates/storage/src/lib.rs   storage::schema_version\n"
 )
 
 

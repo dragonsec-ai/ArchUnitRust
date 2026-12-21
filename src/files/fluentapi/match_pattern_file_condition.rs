@@ -1,9 +1,12 @@
 use crate::checkable::execute_logged_check;
+use crate::common::fluentapi::{
+    RuleRationale, filter_phrase, mood, pattern_phrase, subject_phrase,
+};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, UserError,
-        extract_graph_with_options, locate_project_from,
+        ArchUnitError, CheckOptions, Filter, PatternError, PatternTarget, ProjectLocator,
+        RuleDescription, UserError, extract_graph_with_options, locate_project_from,
     },
     files::{MatchPatternFileConditionBuilder, gather_matching_file_violations},
 };
@@ -16,6 +19,7 @@ use super::file_rule_support::{empty_selection_violation, selected_nodes};
 pub struct MatchPatternFileCondition {
     condition: MatchPatternFileConditionBuilder,
     check_filter: Result<Filter, PatternError>,
+    rationale: RuleRationale,
 }
 
 impl MatchPatternFileCondition {
@@ -26,7 +30,16 @@ impl MatchPatternFileCondition {
         Self {
             condition,
             check_filter,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the selected scope and mood carried into this terminal.
@@ -70,6 +83,7 @@ impl MatchPatternFileCondition {
 impl Checkable for MatchPatternFileCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("files.pattern", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = self.condition.selector_error() {
                 return Err(ArchUnitError::from(UserError::with_source(
                     "the file scope contains an invalid selector",
@@ -101,5 +115,26 @@ impl Checkable for MatchPatternFileCondition {
                 self.is_negated(),
             ))
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let check_filter = self.check_filter()?;
+        let subject = subject_phrase("files", self.filters());
+        let expectation = mood(self.is_negated());
+        let requirement = requirement_phrase(check_filter);
+        let description = RuleDescription::new(format!("{subject} {expectation} {requirement}"))
+            .with_filters(self.filters())
+            .with_filters([check_filter])
+            .with_reason(self.rationale.reason());
+        Some(description)
+    }
+}
+
+/// Phrases the file predicate, such as `have name '*_service.rs'` or `be in folder 'src/**'`.
+fn requirement_phrase(check_filter: &Filter) -> String {
+    if check_filter.target() == PatternTarget::Filename {
+        format!("have name {}", pattern_phrase(check_filter))
+    } else {
+        format!("be {}", filter_phrase(check_filter))
     }
 }

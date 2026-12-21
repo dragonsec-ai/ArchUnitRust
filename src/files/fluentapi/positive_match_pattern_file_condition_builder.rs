@@ -58,6 +58,8 @@ impl PositiveMatchPatternFileConditionBuilder {
     }
 
     /// Requires the selected file dependency graph to contain no cycles.
+    ///
+    /// A failure lists the shortest cycle through each selected file that is part of a cycle.
     pub fn have_no_cycles(self) -> CycleFreeFileCondition {
         CycleFreeFileCondition::new(self.condition)
     }

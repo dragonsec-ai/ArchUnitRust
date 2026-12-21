@@ -1,9 +1,11 @@
 use crate::checkable::{execute_logged_check, finish_dependency_check};
+use crate::common::fluentapi::{RuleRationale, subject_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, RegexFactory, UserError,
-        extract_graph_with_options, locate_project_from, per_internal_edge, project_edges,
+        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, RegexFactory,
+        RuleDescription, UserError, extract_graph_with_options, locate_project_from,
+        per_internal_edge, project_edges,
     },
     files::gather_file_dependency_violations,
 };
@@ -20,6 +22,7 @@ pub struct DependOnFileCondition {
     builder: DependOnFileConditionBuilder,
     object_filters: Vec<Filter>,
     object_selector_error: Option<PatternError>,
+    rationale: RuleRationale,
 }
 
 impl DependOnFileCondition {
@@ -35,7 +38,16 @@ impl DependOnFileCondition {
             builder,
             object_filters,
             object_selector_error,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the object-stage builder that owns the subject scope and mood.
@@ -109,6 +121,7 @@ impl DependOnFileCondition {
 impl Checkable for DependOnFileCondition {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("files.dependencies", options, |logger| {
+            self.rationale.validate()?;
             if let Some(error) = self.builder.selector_error() {
                 return Err(ArchUnitError::from(UserError::with_source(
                     "the file scope contains an invalid selector",
@@ -150,6 +163,21 @@ impl Checkable for DependOnFileCondition {
                 selected.iter().any(|node| node.label == source)
             })
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        let subject = subject_phrase("files", self.subject_filters());
+        let relation = if self.is_negated() {
+            "should not depend on"
+        } else {
+            "should only depend on"
+        };
+        let targets = subject_phrase("files", self.object_filters());
+        let description = RuleDescription::new(format!("{subject} {relation} {targets}"))
+            .with_filters(self.subject_filters())
+            .with_filters(self.object_filters())
+            .with_reason(self.rationale.reason());
+        Some(description)
     }
 }
 

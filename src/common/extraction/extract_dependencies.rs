@@ -4,7 +4,7 @@ use super::{
     CargoProject, DependencyExtraction, DependencyReference, DependencyTarget,
     ExtractionDiagnostic, ExtractionDiagnosticKind, ImportKind, SourceFile, SourceOptions,
     cargo_project::CargoDependencyTarget,
-    dependency::{InternalResolution, LogicalModule, RawReference},
+    dependency::{InternalResolution, LogicalModule, RawReference, ReferenceOrigin},
     enumerate_source_files,
     module_tree::extract_raw_dependencies,
 };
@@ -64,6 +64,9 @@ pub(crate) fn extract_dependencies_from_sources(
             }
         }
         let target = match candidates.len() {
+            // A transcriber path that names nothing of the defining crate resolves where the
+            // macro is called, so it is no dependency of the file that defines the macro.
+            0 if reference.origin == ReferenceOrigin::MacroTemplate => continue,
             0 => {
                 if reference.kind != ImportKind::Mod {
                     diagnostics.push(ExtractionDiagnostic::new(
@@ -98,13 +101,17 @@ pub(crate) fn extract_dependencies_from_sources(
                 None
             }
         };
-        references.push(DependencyReference::new(
-            reference.source.clone(),
-            reference.rendered_path(),
-            target,
-            reference.kind,
-            reference.line,
-        ));
+        references.push(
+            DependencyReference::new(
+                reference.source.clone(),
+                reference.rendered_path(),
+                target,
+                reference.kind,
+                reference.line,
+                reference.column,
+            )
+            .with_written(reference.written.clone()),
+        );
     }
 
     (
@@ -241,6 +248,13 @@ fn collect_aliases(
         }
     }
 
+    let local_bindings = references
+        .iter()
+        .filter_map(|reference| {
+            let binding = reference.binding.as_ref()?;
+            Some((reference.module.clone(), binding.clone()))
+        })
+        .collect::<BTreeSet<_>>();
     let mut dependent_imports = BTreeMap::<_, Vec<_>>::new();
     for reference in references {
         let self_crate_alias =
@@ -256,6 +270,11 @@ fn collect_aliases(
         let mut matches = direct_internal_matches(reference, index).into_keys();
         match (matches.next(), matches.next()) {
             (Some(target), None) => {
+                if self_crate_alias && reference.module.segments.is_empty() {
+                    for key in extern_prelude_keys(&binding, index, &local_bindings) {
+                        pending.push_back((key, AliasTarget::Internal(target.clone())));
+                    }
+                }
                 pending.push_back((binding, AliasTarget::Internal(target)));
             }
             (None, _) if is_import => {
@@ -289,8 +308,35 @@ fn collect_aliases(
     aliases
 }
 
+/// Returns the bindings that a crate-root `extern crate self as name;` adds to other modules.
+///
+/// The crate root puts such a name into the extern prelude, so every module of the same Cargo
+/// target can use it unless a local binding of the same name shadows it.
+fn extern_prelude_keys(
+    root_binding: &AliasKey,
+    index: &BTreeMap<LogicalModule, String>,
+    local_bindings: &BTreeSet<AliasKey>,
+) -> Vec<AliasKey> {
+    let (root, name) = root_binding;
+    index
+        .keys()
+        .filter(|module| {
+            !module.segments.is_empty()
+                && module.package == root.package
+                && module.dependency_scope == root.dependency_scope
+                && module.target == root.target
+        })
+        .map(|module| (module.clone(), name.clone()))
+        .filter(|key| !local_bindings.contains(key))
+        .collect()
+}
+
 fn referenced_alias(reference: &RawReference) -> Option<AliasKey> {
-    if reference.leading_colon || starts_with_explicit_root(&reference.segments) {
+    // The imports of the defining module are not in scope where a macro is called.
+    if reference.leading_colon
+        || reference.origin == ReferenceOrigin::MacroTemplate
+        || starts_with_explicit_root(&reference.segments)
+    {
         return None;
     }
     reference
@@ -350,6 +396,8 @@ fn direct_internal_matches(
         "self" if reference.kind == ImportKind::ExternCrate => {
             add(longest_prefix(index, &reference.module, &[], 0));
         }
+        // A transcriber's `self::` and `super::` paths start at the module that calls the macro.
+        "self" | "super" if reference.origin == ReferenceOrigin::MacroTemplate => {}
         "self" => {
             let mut path = reference.module.segments.clone();
             path.extend_from_slice(&reference.segments[1..]);
@@ -372,6 +420,19 @@ fn direct_internal_matches(
                 path.extend_from_slice(&reference.segments[super_count..]);
                 add(longest_prefix(index, &reference.module, &path, base_len));
             }
+        }
+        // Only Cargo dependency names resolve a relative path of a transcriber.
+        _ if reference.origin == ReferenceOrigin::MacroTemplate => {}
+        // Macro and attribute input never falls back to the crate root as edition 2015 paths do.
+        _ if reference.origin == ReferenceOrigin::MacroInput => {
+            let mut local = reference.module.segments.clone();
+            local.extend_from_slice(&reference.segments);
+            add(longest_prefix(
+                index,
+                &reference.module,
+                &local,
+                reference.module.segments.len() + 1,
+            ));
         }
         _ => {
             add(longest_prefix(
@@ -470,7 +531,7 @@ mod tests {
     use crate::common::extraction::{
         DependencyTarget, ImportKind,
         cargo_project::CargoDependencyScope,
-        dependency::{LogicalModule, RawReference},
+        dependency::{LogicalModule, RawReference, ReferenceOrigin},
     };
 
     fn module(target: &str, segments: &[&str]) -> LogicalModule {
@@ -490,9 +551,12 @@ mod tests {
             leading_colon: false,
             kind: ImportKind::PathReference,
             line: 1,
+            column: 1,
             binding: None,
             declaration: None,
             ignored: false,
+            origin: ReferenceOrigin::Source,
+            written: String::new(),
         }
     }
 
@@ -575,6 +639,64 @@ mod tests {
         };
 
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn resolves_bare_paths_of_macro_input_only_from_the_current_module() {
+        let mut index = index();
+        index.insert(module("lib", &["local"]), "src/local.rs".to_owned());
+        let current = module("lib", &["consumer"]);
+        let mut local = reference(current.clone(), &["local", "Thing"]);
+        local.origin = ReferenceOrigin::MacroInput;
+        let mut root = reference(current, &["sibling", "Thing"]);
+        root.origin = ReferenceOrigin::MacroInput;
+
+        let ResolutionOutcome::Found(found) = resolve_reference(&local, &index, &AliasMap::new())
+        else {
+            panic!("macro input should resolve from the current module");
+        };
+
+        assert_eq!(found.source, "src/consumer/local.rs");
+        assert!(matches!(
+            resolve_reference(&root, &index, &AliasMap::new()),
+            ResolutionOutcome::Unresolved
+        ));
+    }
+
+    #[test]
+    fn resolves_only_crate_paths_of_macro_templates() {
+        let index = index();
+        let current = module("lib", &["consumer"]);
+        let declarations = [use_alias(current.clone(), &["crate", "api"], "api")];
+        let aliases = collect_internal_aliases(&declarations, &index);
+        let template = |segments: &[&str]| {
+            let mut reference = reference(current.clone(), segments);
+            reference.origin = ReferenceOrigin::MacroTemplate;
+            reference
+        };
+        let crate_path = template(&["crate", "api", "model", "User"]);
+
+        let ResolutionOutcome::Found(found) = resolve_reference(&crate_path, &index, &aliases)
+        else {
+            panic!("a crate path of a template should resolve");
+        };
+
+        assert_eq!(found.source, "src/api/model.rs");
+        for segments in [
+            &["api", "model", "User"][..],
+            &["local", "Thing"],
+            &["self", "local", "Thing"],
+            &["super", "sibling", "Thing"],
+            &["sibling", "Thing"],
+        ] {
+            assert!(
+                matches!(
+                    resolve_reference(&template(segments), &index, &aliases),
+                    ResolutionOutcome::Unresolved
+                ),
+                "{segments:?} should resolve where the macro is called"
+            );
+        }
     }
 
     #[test]
@@ -698,6 +820,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn root_self_crate_alias_reaches_child_modules_unless_shadowed() {
+        let root = module("lib", &[]);
+        let child = module("lib", &["consumer"]);
+        let shadowing = module("lib", &["sibling"]);
+        let aliases = collect_internal_aliases(
+            &[
+                alias(root, "this_crate"),
+                use_alias(child.clone(), &["this_crate", "api"], "facade"),
+                use_alias(shadowing.clone(), &["crate", "consumer"], "this_crate"),
+            ],
+            &index(),
+        );
+
+        assert_alias_target(
+            &reference(child.clone(), &["this_crate", "api", "Model"]),
+            &aliases,
+            "src/api.rs",
+        );
+        assert_alias_target(
+            &reference(child, &["facade", "model", "Model"]),
+            &aliases,
+            "src/api/model.rs",
+        );
+        assert_alias_target(
+            &reference(shadowing, &["this_crate", "local", "Thing"]),
+            &aliases,
+            "src/consumer/local.rs",
+        );
+        assert!(matches!(
+            resolve_reference(
+                &reference(module("bin", &["consumer"]), &["this_crate", "api"]),
+                &index(),
+                &aliases
+            ),
+            ResolutionOutcome::Unresolved
+        ));
     }
 
     #[test]

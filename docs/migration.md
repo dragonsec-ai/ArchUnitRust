@@ -106,7 +106,42 @@ An ignored import can still establish a binding. A later qualified call through 
 now reveal a dependency, including a chain through `extern crate self as ...`. Inspect the file
 edge and its evidence alongside the [import-ignore directive](running.md#keep-one-import-out-of-the-graph).
 
+Paths inside macros and attributes now count as dependencies: macro arguments that parse as Rust,
+such as a `crate::database::query()` call in `println!`, the transcribers of `macro_rules!`, and
+attribute arguments such as a derive inside `cfg_attr`. A rule can fail on such a path where 0.0.4
+passed. The failure lists the path with its line and column. Handle it like any other violation:
+change the code, or change the rule if the dependency is intended. Input that cannot be read
+reliably is skipped, as [Rust source extraction](internals.md#rust-source-extraction) describes.
+
 Layer definitions assign each file to the first matching layer. If an earlier, broader definition
 claims every file of a policy's source layer, 1.0 reports that the source layer is empty. Put the
 more specific definition first or narrow the broader one. See
 [layer assignment](layers.md#assignment-semantics).
+
+A failing cycle rule lists the shortest cycle through each file on a cycle instead of every
+elementary cycle, so it reports fewer cycles. Fixing the listed cycles can reveal others on the
+next run. `project_cycles` still enumerates every elementary cycle of a projected graph.
+
+## Update code that reads failure output
+
+Every failure message changes. It states the rule, the reason given with `because`, and the
+regular expression compiled from each glob, lists the violations, and ends with a note that the
+usual fix is to change the code. Each violation lists its offending references:
+
+```text
+  1. File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'.
+     src/api/mod.rs:2:5 -> src/database/mod.rs   crate::database::query
+```
+
+`TestViolation::message` now holds the first line, the statement of what is wrong, instead of a
+title such as `File dependency violation`. `TestViolation::details` holds the lines below it, such
+as one line per offending reference, and is empty when there are none. A metric-zone violation
+names the file (`File 'src/a.rs' is in the zone of pain ...`) instead of a component.
+
+Extracted edges list their references in `Edge::locations`. Equality and hashing ignore the
+locations, so an extracted edge still equals the `Edge::new` value with the same endpoints,
+classification, and import kinds. Compare `locations` directly when positions matter.
+
+`ColorChoice::Auto`, which `assert_passes!` uses, now honors `FORCE_COLOR`. A set `FORCE_COLOR`
+turns color on, even outside a terminal or in CI, unless it is `0` or `false`. An empty `NO_COLOR`
+no longer turns color off. Set a non-empty `NO_COLOR` where a tool reads the output as plain text.

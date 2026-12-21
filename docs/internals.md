@@ -34,14 +34,44 @@ locations. The extractor understands Rust module layout, inline and outlined mod
 `#[path = "..."]`, `use`, `pub use`, `extern crate`, `mod`, qualified expression/type/pattern paths,
 impls, and qualified attribute or derive paths.
 
+It also reads macro and attribute input, but only where it can read it reliably. A false dependency
+fails a correct project, so a construct that cannot be read reliably is skipped:
+
+- Macro arguments are parsed as Rust: comma-separated expressions, statements, or items, or else
+  one argument at a time as an expression, a type, or brace-delimited items, as in `cfg_if!`. An
+  import there keeps its whole use tree, and one in a module-level macro binds its name like any
+  `use`. Input that does not parse is skipped, and so is the input of macros that take text rather
+  than code: `stringify!`, `concat!`, `concat_idents!`, `env!`, `option_env!`, `include_str!`,
+  `include_bytes!`, `compile_error!`, and the `quote!` family.
+- In `macro_rules!`, only the transcribers are read, never the matchers. A transcriber keeps the
+  paths that name the defining crate (`$crate::...`, and `crate::...` in a macro that is not
+  exported) and paths into other crates. It drops `self::` and `super::` paths, which resolve
+  where the macro is called, paths that continue with a metavariable, and relative paths that
+  name no dependency.
+- A call such as `crate::name!` or `$crate::name!` names a `#[macro_export]` macro, which can be
+  defined in any file, so it is no dependency on the crate root.
+- Attribute arguments are read as attribute syntax, as in `#[derive(...)]`, `#[cfg_attr(...)]`, or
+  a `name = value` pair whose value is code. The arguments of `cfg`, `doc`, and lint attributes are
+  skipped.
+- A relative path in macro or attribute input resolves only from the module it is written in. It
+  never falls back to the crate root, as the paths of the surrounding code can.
+- Macro input, `macro_rules!` bodies, and attribute arguments that nest brackets more than 24
+  levels deep are skipped, because reading them recursively could exhaust the stack.
+
+Every reference keeps the line and column where it is written and its text as written: an import
+with its visibility, glob, and rename, such as `pub(crate) use tokio::sync::*`, and a transcriber
+path with its `$crate::` prefix. A grouped import is listed once per name it imports.
+
 Every internal source file receives a self-edge so isolated files remain visible. Parallel edges
-with the same source and target are merged while unioning their `ImportKind` values. Internal
-identifiers are stable workspace-relative paths with normalized separators.
+with the same source and target are merged while unioning their `ImportKind` values and source
+locations. Internal identifiers are stable workspace-relative paths with normalized separators.
 
 The analysis is deliberately syntax-based. It does not expand declarative or procedural macros,
-inspect build-script-generated source, evaluate the active target's `cfg` expressions, promise
-rust-analyzer semantic parity, or expose item-level architecture nodes. `cfg` branches are analyzed
-as a conservative union; non-fatal ambiguities remain available as `ExtractionDiagnostic` values.
+follow paths written inside string literals or `include!`d files, discover modules declared inside a
+macro call such as `cfg_if!`, inspect build-script-generated source, evaluate the active target's
+`cfg` expressions, promise rust-analyzer semantic parity, or expose item-level architecture nodes.
+`cfg` branches are analyzed as a conservative union; non-fatal ambiguities remain available as
+`ExtractionDiagnostic` values.
 
 Dependency assertions use those same diagnostics to distinguish a verified pass from a known
 failure to analyze selected source. Graph extraction and reporting can still inspect a partial

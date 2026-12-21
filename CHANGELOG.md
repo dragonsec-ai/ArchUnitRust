@@ -19,6 +19,37 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - Report dependencies reached through chained crate aliases, including qualified paths whose binding import is ignored.
 - Apply the empty-selection guard to files actually assigned to a layer by first-match precedence.
 - Report incomplete dependency analysis when a selected path crosses a module that could not be read or parsed. Keep any architecture violation already observed.
+- Macro arguments that parse as Rust, the transcribers of `macro_rules!`, attribute arguments
+  written as attribute syntax, including derives inside `cfg_attr`, and paths through a root
+  `extern crate self as name` alias now count as dependencies, so existing rules can find new
+  violations. What cannot be read reliably is skipped: input that does not parse or that nests
+  brackets more than 24 levels deep, the input of macros that take text such as `stringify!` or
+  `quote!`, `macro_rules!` matchers, transcriber paths through `self`, `super` or a metavariable,
+  and `crate::name!` calls of exported macros. A relative path in macro or attribute input
+  resolves only from its own module.
+- The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
+  cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
+  long ring of modules cannot overflow the stack.
+
+### Failure messages and evidence
+
+- Every rule terminal accepts `because(reason)`. The reason is printed with every failure of the
+  rule; a blank reason is a user error.
+- Failure messages start with the rule (`Rule:`), its reason (`Because:`) and the regular
+  expressions compiled from its globs (`Compiled:`). Each offending reference is listed as
+  `file:line:column -> target   reference`, with the reference as written, such as
+  `pub(crate) use tokio::sync::*`, and a closing note says that the usual fix is to change the
+  code. Empty-test failures name the patterns that matched nothing and the opt-out. A layer's
+  patterns are joined with "or", since a file needs to match only one of them.
+- A metric-zone violation names the file (`File 'src/a.rs' is in the zone of pain ...`) instead of
+  a component, as its rule does.
+- `DependencyLocation`, `Edge::locations`, `Edge::with_locations`, `DependencyReference::column`
+  and `DependencyReference::written` expose where and how each dependency is written. A grouped
+  import is written once per name it imports. `Edge` equality and hashing ignore locations.
+- `EmptyTestViolation::alternative_selectors` and `with_alternative_selectors` mark selectors of
+  which a subject needs to match only one.
+- `ColorChoice::Auto` ignores an empty `NO_COLOR` and honors `FORCE_COLOR` (`0` or `false` turns
+  colors off).
 
 ## [0.0.9] - 2026-12-12
 

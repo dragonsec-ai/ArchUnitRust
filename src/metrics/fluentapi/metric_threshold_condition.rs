@@ -1,7 +1,11 @@
 use crate::checkable::execute_logged_check;
+use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
-    common::{ArchUnitError, CheckOptions, Filter, UserError, gather_empty_test_violations},
+    common::{
+        ArchUnitError, CheckOptions, Filter, RuleDescription, UserError,
+        gather_empty_test_violations,
+    },
     metrics::{
         MetricComparison, MetricMeasurement, gather_metric_threshold_violations,
         validate_metric_threshold,
@@ -11,7 +15,7 @@ use crate::{
 
 use super::{
     CustomMetricSelection, DistanceMetricSelection, LcomMetricSelection, MetricSelection,
-    logging::log_measurements,
+    builder::measured_subjects, logging::log_measurements,
 };
 
 /// Executable exact numeric threshold over one selected metric.
@@ -21,6 +25,7 @@ pub struct MetricThresholdCondition<Selection> {
     selection: Selection,
     comparison: MetricComparison,
     threshold: f64,
+    rationale: RuleRationale,
 }
 
 impl<Selection> MetricThresholdCondition<Selection> {
@@ -33,7 +38,16 @@ impl<Selection> MetricThresholdCondition<Selection> {
             selection,
             comparison,
             threshold,
+            rationale: RuleRationale::new(),
         }
+    }
+
+    /// Records why this rule exists. The reason is printed with every failure of this rule.
+    ///
+    /// The reason is trimmed; a blank reason makes the check fail with a user error.
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.rationale = RuleRationale::because(reason);
+        self
     }
 
     /// Returns the exact numeric comparison.
@@ -53,6 +67,21 @@ impl<Selection> MetricThresholdCondition<Selection> {
     pub const fn selection(&self) -> &Selection {
         &self.selection
     }
+
+    fn describe(
+        &self,
+        subject_label: &str,
+        metric_name: &str,
+        filters: &[Filter],
+    ) -> RuleDescription {
+        let subjects = measured_subjects(subject_label, filters);
+        let comparison = comparison_phrase(self.comparison);
+        let threshold = self.threshold;
+        let sentence = format!("{subjects} should have {metric_name} {comparison} {threshold}");
+        RuleDescription::new(sentence)
+            .with_filters(filters)
+            .with_reason(self.rationale.reason())
+    }
 }
 
 macro_rules! impl_threshold_checkable {
@@ -60,6 +89,7 @@ macro_rules! impl_threshold_checkable {
         impl Checkable for MetricThresholdCondition<$selection> {
             fn check_with(&self, options: &CheckOptions) -> CheckResult {
                 execute_logged_check("metrics.threshold", options, |logger| {
+                    self.rationale.validate()?;
                     self.selection.validate_configuration()?;
                     validate_metric_threshold(self.threshold).map_err(threshold_error)?;
                     logger.log_progress("calculating metric values")?;
@@ -76,6 +106,14 @@ macro_rules! impl_threshold_checkable {
                     )
                 })
             }
+
+            fn rule_description(&self) -> Option<RuleDescription> {
+                Some(self.describe(
+                    self.selection.subject_label(),
+                    self.selection.metric_name(),
+                    self.selection.filters(),
+                ))
+            }
         }
     };
 }
@@ -90,6 +128,7 @@ where
 {
     fn check_with(&self, options: &CheckOptions) -> CheckResult {
         execute_logged_check("metrics.threshold", options, |logger| {
+            self.rationale.validate()?;
             self.selection.validate_configuration()?;
             validate_metric_threshold(self.threshold).map_err(threshold_error)?;
             logger.log_progress("calculating custom metric values")?;
@@ -105,6 +144,25 @@ where
                 options,
             )
         })
+    }
+
+    fn rule_description(&self) -> Option<RuleDescription> {
+        Some(self.describe(
+            self.selection.subject_label(),
+            self.selection.name(),
+            self.selection.filters(),
+        ))
+    }
+}
+
+/// Phrases a comparison for the rule statement, such as `below or equal to`.
+const fn comparison_phrase(comparison: MetricComparison) -> &'static str {
+    match comparison {
+        MetricComparison::Below => "below",
+        MetricComparison::Above => "above",
+        MetricComparison::Equal => "equal to",
+        MetricComparison::BelowOrEqual => "below or equal to",
+        MetricComparison::AboveOrEqual => "above or equal to",
     }
 }
 

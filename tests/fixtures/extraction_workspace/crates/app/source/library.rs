@@ -66,7 +66,7 @@ pub fn library_value() -> usize {
     let _storage = crate::storage::load();
     let _platform = crate::platform::value();
     macros_alias::fixture!();
-    tokio::join!(crate::macro_tokens_are_not_expanded::work());
+    tokio::join!(crate::paths_in_macro_arguments::work());
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));
     shared_value() + shared::value()
 }

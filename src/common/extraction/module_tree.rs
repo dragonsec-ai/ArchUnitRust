@@ -13,10 +13,12 @@ use super::{
     CargoProject, ExtractionDiagnostic, ExtractionDiagnosticKind, ImportKind, SourceFile,
     SourceOptions,
     cargo_project::workspace_identifier,
-    dependency::{LogicalModule, RawReference},
+    dependency::{LogicalModule, RawReference, ReferenceOrigin},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
-    reference_visitor::references_in_attributes,
-    reference_visitor::references_in_item,
+    reference_visitor::{
+        item_position, references_in_attributes, references_in_item, written_extern_crate,
+        written_use, written_visibility,
+    },
     use_tree::flatten_use_tree,
 };
 
@@ -250,9 +252,12 @@ impl ModuleExtractor<'_> {
                             leading_colon: reference.leading_colon,
                             kind: reference.kind,
                             line: reference.line,
-                            binding: None,
+                            column: reference.column,
+                            binding: reference.binding,
                             declaration: reference.declaration,
                             ignored: false,
+                            origin: reference.origin,
+                            written: reference.written,
                         });
                     }
                 }
@@ -282,16 +287,20 @@ impl ModuleExtractor<'_> {
         };
         let mut absolute_path = vec!["crate".to_owned()];
         absolute_path.extend(child_module.segments.iter().cloned());
+        let (reference_line, column) = item_position(&item.vis, item.mod_token.span);
         self.references.push(RawReference {
             source: source.to_owned(),
             module: module.clone(),
             segments: absolute_path,
             leading_colon: false,
             kind: ImportKind::Mod,
-            line,
+            line: reference_line,
+            column,
             binding: Some(name.clone()),
             declaration: Some(DeclarationSpan::new(item.span())),
             ignored: false,
+            origin: ReferenceOrigin::Source,
+            written: format!("{}mod {name}", written_visibility(&item.vis)),
         });
 
         let path_attribute = self.path_attribute(&item.attrs, source, line);
@@ -403,8 +412,9 @@ impl ModuleExtractor<'_> {
         } else {
             ImportKind::PubUse
         };
-        let line = item.span().start().line.max(1);
+        let (line, column) = item_position(&item.vis, item.use_token.span);
         for flattened in flatten_use_tree(&item.tree) {
+            let written = written_use(item, &flattened);
             self.references.push(RawReference {
                 source: source.to_owned(),
                 module: module.clone(),
@@ -412,9 +422,12 @@ impl ModuleExtractor<'_> {
                 leading_colon: item.leading_colon.is_some(),
                 kind,
                 line,
+                column,
                 binding: flattened.binding,
                 declaration: Some(DeclarationSpan::new(item.span())),
                 ignored: false,
+                origin: ReferenceOrigin::Source,
+                written,
             });
         }
     }
@@ -425,13 +438,15 @@ impl ModuleExtractor<'_> {
         source: &str,
         module: &LogicalModule,
     ) {
+        let (line, column) = item_position(&item.vis, item.extern_token.span);
         self.references.push(RawReference {
             source: source.to_owned(),
             module: module.clone(),
             segments: vec![item.ident.to_string()],
             leading_colon: false,
             kind: ImportKind::ExternCrate,
-            line: item.span().start().line.max(1),
+            line,
+            column,
             binding: Some(
                 item.rename
                     .as_ref()
@@ -439,6 +454,8 @@ impl ModuleExtractor<'_> {
             ),
             declaration: Some(DeclarationSpan::new(item.span())),
             ignored: false,
+            origin: ReferenceOrigin::Source,
+            written: written_extern_crate(item),
         });
     }
 
@@ -456,9 +473,12 @@ impl ModuleExtractor<'_> {
                 leading_colon: reference.leading_colon,
                 kind: reference.kind,
                 line: reference.line,
+                column: reference.column,
                 binding: None,
                 declaration: reference.declaration,
                 ignored: false,
+                origin: reference.origin,
+                written: reference.written,
             });
         }
     }
