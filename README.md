@@ -802,9 +802,10 @@ the files of `#[cfg_attr(..., path = "...")]`. When a module has one file per `c
 module lead to the first of them. A file that no `mod` declaration reaches, such as one declared
 by a `macro_rules!` macro, is read as the module its location names and reported with an
 `unreached-file` diagnostic. A path into another crate of the workspace leads to the module it
-names there, and a path through `pub use` re-exports of the same crate leads to the file that
-defines the name. A re-export of another crate's name, a glob re-export, and a re-export with one
-target per `cfg` keep the dependency on the re-exporting file. A file that fails to parse produces
+names there, and a path through `pub use` re-exports of the same crate depends on the module it
+names and on the file that defines the name. A re-export of another crate's name, a glob
+re-export, and a re-export with one target per `cfg` keep only the dependency on the re-exporting
+file. A file that fails to parse produces
 a diagnostic and is skipped. See
 [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
 

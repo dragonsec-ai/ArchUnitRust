@@ -73,7 +73,7 @@ pub(crate) fn extract_dependencies_from_sources(
                 continue;
             }
         }
-        let mut external_path = None;
+        let mut leads = Leads::default();
         let target = match candidates.len() {
             // A transcriber path that names nothing of the defining crate resolves where the
             // macro is called, so it is no dependency of the file that defines the macro.
@@ -96,8 +96,8 @@ pub(crate) fn extract_dependencies_from_sources(
                 }
                 None
             }
-            1 => candidates.into_iter().next().map(|(target, paths)| {
-                external_path = common_path(&paths);
+            1 => candidates.into_iter().next().map(|(target, found)| {
+                leads = found;
                 target
             }),
             _ => {
@@ -115,19 +115,29 @@ pub(crate) fn extract_dependencies_from_sources(
                 None
             }
         };
-        let mut dependency = DependencyReference::new(
-            reference.source.clone(),
-            reference.rendered_path(),
-            target,
-            reference.kind,
-            reference.line,
-            reference.column,
-        )
-        .with_written(reference.written.clone());
-        if let Some(path) = external_path {
-            dependency = dependency.with_external_path(path);
+        let dependency = |target| {
+            DependencyReference::new(
+                reference.source.clone(),
+                reference.rendered_path(),
+                target,
+                reference.kind,
+                reference.line,
+                reference.column,
+            )
+            .with_written(reference.written.clone())
+        };
+        let mut named = dependency(target);
+        if let Some(path) = common_path(&leads.external_paths) {
+            named = named.with_external_path(path);
         }
-        references.push(dependency);
+        references.push(named);
+        // A path through a re-export depends on the module it names and on the file that
+        // defines the name.
+        for defining in leads.defining {
+            if !project.excludes_source(&defining) {
+                references.push(dependency(Some(DependencyTarget::Internal(defining))));
+            }
+        }
     }
 
     SourceDependencies {
@@ -143,8 +153,18 @@ type AliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 /// The root module of each crate that was read, by the file of the root.
 type CrateRoots = BTreeMap<String, LogicalModule>;
-/// What a reference may lead to. An external crate comes with each path into it that leads there.
-type Candidates = BTreeMap<DependencyTarget, BTreeSet<Vec<String>>>;
+/// What a reference may lead to: the file of the module it names, or the external crate.
+type Candidates = BTreeMap<DependencyTarget, Leads>;
+
+/// What else a reference leads to through one candidate target.
+#[derive(Default)]
+struct Leads {
+    /// The files that define the name the path goes on with, reached by following re-exports
+    /// from the module the path names, where they differ from its file.
+    defining: BTreeSet<String>,
+    /// Each path into the external crate that leads to the target.
+    external_paths: BTreeSet<Vec<String>>,
+}
 
 /// What a path is resolved against.
 struct Workspace<'a> {
@@ -280,14 +300,13 @@ fn classification_candidates(
 
     let mut candidates = Candidates::new();
     for resolution in direct_internal_matches(reference, index) {
-        candidates
-            .entry(internal_target(
-                resolution,
-                index,
-                aliases,
-                &mut observe_unresolved_tail,
-            ))
-            .or_default();
+        insert_internal(
+            &mut candidates,
+            resolution,
+            index,
+            aliases,
+            &mut observe_unresolved_tail,
+        );
     }
     for target in direct_cargo_targets(reference, workspace) {
         insert_candidate(
@@ -312,14 +331,13 @@ fn insert_candidate(
 ) {
     match target {
         AliasTarget::Internal(resolution) => {
-            candidates
-                .entry(internal_target(
-                    resolution,
-                    index,
-                    aliases,
-                    observe_unresolved_tail,
-                ))
-                .or_default();
+            insert_internal(
+                candidates,
+                resolution,
+                index,
+                aliases,
+                observe_unresolved_tail,
+            );
         }
         AliasTarget::CrateRoot(root) => {
             candidates
@@ -331,24 +349,33 @@ fn insert_candidate(
                 candidates
                     .entry(DependencyTarget::External(name.clone()))
                     .or_default()
+                    .external_paths
                     .insert(path);
             }
         }
     }
 }
 
-/// Returns the file that defines what `resolution` leads to, after following re-exports.
-fn internal_target(
+/// Adds the file of the module that `resolution` names, with the file that defines the name the
+/// path goes on with, after following re-exports, when that is another file.
+fn insert_internal(
+    candidates: &mut Candidates,
     resolution: InternalResolution,
     index: &BTreeMap<LogicalModule, String>,
     aliases: &AliasMap,
     observe_unresolved_tail: &mut impl FnMut(&InternalResolution),
-) -> DependencyTarget {
-    let resolution = follow_reexports(resolution, index, aliases);
-    if resolution.has_tail() {
-        observe_unresolved_tail(&resolution);
+) {
+    let named = resolution.source.clone();
+    let defining = follow_reexports(resolution, index, aliases);
+    if defining.has_tail() {
+        observe_unresolved_tail(&defining);
     }
-    DependencyTarget::Internal(resolution.source)
+    let leads = candidates
+        .entry(DependencyTarget::Internal(named.clone()))
+        .or_default();
+    if defining.source != named {
+        leads.defining.insert(defining.source);
+    }
 }
 
 fn classified_alias_candidates(
@@ -1246,8 +1273,13 @@ mod tests {
             |_| {},
         );
 
+        let paths = candidates
+            .iter()
+            .map(|(target, leads)| (target.clone(), leads.external_paths.clone()))
+            .collect::<BTreeMap<_, _>>();
+
         assert_eq!(
-            candidates,
+            paths,
             BTreeMap::from([
                 (
                     DependencyTarget::Internal("src/api.rs".into()),
@@ -1343,18 +1375,19 @@ mod tests {
         );
         let std = DependencyTarget::External("std".into());
 
+        assert_eq!(read.keys().collect::<Vec<_>>(), [&std]);
         assert_eq!(
-            read,
-            BTreeMap::from([(
-                std.clone(),
-                BTreeSet::from([path(&["std", "fs", "read_to_string"])])
-            )])
+            read[&std].external_paths,
+            BTreeSet::from([path(&["std", "fs", "read_to_string"])])
         );
         assert_eq!(
-            common_path(&read[&std]).as_deref(),
+            common_path(&read[&std].external_paths).as_deref(),
             Some("std::fs::read_to_string")
         );
         // One import for each `cfg`: the path is certain only as far as both imports agree.
-        assert_eq!(common_path(&raw[&std]).as_deref(), Some("std::os"));
+        assert_eq!(
+            common_path(&raw[&std].external_paths).as_deref(),
+            Some("std::os")
+        );
     }
 }

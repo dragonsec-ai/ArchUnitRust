@@ -59,15 +59,18 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   README quickstart's `in_path("src/database/**")` covers `src/database.rs`, the module's file in
   the Rust 2018 layout. Paths to `crate::database` lead to that file, so the quickstart rule passed
   although handlers called the database. The `Compiled:` line shows the extra alternative.
-- A path that leads to an import of its module follows the import to the file that defines the
-  name: after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
-  dependency on `infra/db.rs`, no longer on `lib.rs`. A facade hid such dependencies from rules
-  over the defining files. Only imports of names in the same crate are followed; a re-export of
-  another crate's name, a glob import and an import with one target for each `cfg` keep the
+- A path that leads to an import of its module also depends on the file that defines the name:
+  after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
+  dependency on `infra/db.rs` as well as on `lib.rs`. A facade hid such dependencies from rules
+  over the defining files. The module that the path names stays a dependency, so
+  `domain should not depend on storage.rs` still sees `use crate::storage::SqlStore;` when
+  `storage.rs` re-exports `SqlStore` from `storage/sql.rs`. Files that pass the name on in
+  between are not counted. Only imports of names in the same crate are followed; a re-export of
+  another crate's name, a glob import and an import with one target for each `cfg` keep only the
   dependency on the re-exporting file. The imported name stays part of later paths, so
-  `Client::new` after `use crate::api::Client;` no longer leads to a module `api::new`. Dependency
-  targets move to defining files, so existing rules can pass or fail differently; cycles between
-  sibling files that a facade hid become visible.
+  `Client::new` after `use crate::api::Client;` no longer leads to a module `api::new`. The new
+  dependencies can make existing rules fail; cycles between sibling files that a facade hid become
+  visible.
 - A path into another crate of the workspace leads to the module it names there:
   `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
   `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow

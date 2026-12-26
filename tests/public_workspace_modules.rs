@@ -28,7 +28,8 @@ fn a_path_into_another_workspace_crate_leads_to_the_module_it_names() {
     targets.sort();
 
     let expected = [
-        // `kernel::Money` is re-exported by the kernel crate from its own module.
+        // `kernel::Money` is re-exported by the kernel crate's root from its own module.
+        (1, "kernel::Money", "kernel/src/lib.rs"),
         (1, "kernel::Money", "kernel/src/money.rs"),
         (2, "kernel::telemetry", "kernel/src/telemetry.rs"),
         (5, "kernel::telemetry::emit", "kernel/src/telemetry.rs"),
