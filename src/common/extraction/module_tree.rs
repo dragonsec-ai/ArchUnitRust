@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -16,8 +16,9 @@ use super::{
     dependency::{LogicalModule, RawReference, ReferenceOrigin},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
     reference_visitor::{
-        item_position, references_in_attributes, references_in_item, written_extern_crate,
-        written_use, written_visibility,
+        VisitedReference, item_position, module_items_in_macro, references_in_attributes,
+        references_in_item, references_in_macro_call, written_extern_crate, written_use,
+        written_visibility,
     },
     use_tree::flatten_use_tree,
 };
@@ -48,6 +49,9 @@ pub(crate) fn extract_raw_dependencies(
         diagnostics: Vec::new(),
         active_files: Vec::new(),
         ignored_declarations: BTreeMap::new(),
+        conditional_modules: BTreeSet::new(),
+        alternatives: BTreeSet::new(),
+        alternative_depth: 0,
     };
 
     for target in project.source_targets(options) {
@@ -76,7 +80,7 @@ pub(crate) fn extract_raw_dependencies(
             source.identifier(),
             module,
             module_directory,
-            None,
+            Declaration::CRATE_ROOT,
         );
     }
 
@@ -123,6 +127,66 @@ struct ModuleExtractor<'a> {
     diagnostics: Vec<ExtractionDiagnostic>,
     active_files: Vec<PathBuf>,
     ignored_declarations: BTreeMap<String, IgnoredDeclarations>,
+    /// Modules whose first declaration depends on `cfg`.
+    conditional_modules: BTreeSet<LogicalModule>,
+    /// Files read as another file of an already known module, with that module.
+    alternatives: BTreeSet<(LogicalModule, String)>,
+    /// How many alternative files are being read, one inside the other.
+    alternative_depth: usize,
+}
+
+/// Where a module is declared.
+#[derive(Clone, Copy)]
+struct Declaration {
+    /// The line of the `mod` declaration, which a crate root has none of.
+    line: Option<usize>,
+    /// Whether the declaration is in the input of a macro call, as in `cfg_rt! { mod runtime; }`.
+    in_macro: bool,
+    /// Whether the declaration depends on `cfg`, as it does in a macro call.
+    conditional: bool,
+}
+
+impl Declaration {
+    const CRATE_ROOT: Self = Self {
+        line: None,
+        in_macro: false,
+        conditional: false,
+    };
+}
+
+/// How the items being walked are written.
+#[derive(Clone, Copy)]
+struct ItemContext {
+    /// Whether the items are in an inline module, `mod name { .. }`, from where a `#[path]`
+    /// attribute starts.
+    inside_inline_module: bool,
+    /// Whether the items are in the file itself or in the input of a macro call.
+    origin: ReferenceOrigin,
+}
+
+impl ItemContext {
+    const FILE: Self = Self {
+        inside_inline_module: false,
+        origin: ReferenceOrigin::Source,
+    };
+
+    const fn in_macro(self) -> bool {
+        matches!(self.origin, ReferenceOrigin::MacroInput)
+    }
+}
+
+/// What registering a module and its file found.
+enum Registration {
+    /// The module is new.
+    New,
+    /// The module is known with this file already.
+    Known,
+    /// The module is known with another file, and one of the declarations depends on `cfg`, as
+    /// when `cfg_if!` picks one file for each platform. The file is read for its references, while
+    /// paths to the module keep leading to the first file.
+    Alternative,
+    /// The module is known with another file.
+    Conflict,
 }
 
 impl ModuleExtractor<'_> {
@@ -132,12 +196,12 @@ impl ModuleExtractor<'_> {
         source: &str,
         module: LogicalModule,
         module_directory: PathBuf,
-        declaration_line: Option<usize>,
+        declaration: Declaration,
     ) {
         if self.active_files.iter().any(|active| active == path) {
             self.diagnostics.push(ExtractionDiagnostic::new(
                 source,
-                declaration_line,
+                declaration.line,
                 ExtractionDiagnosticKind::ModuleCycle,
                 Some(module.segments.join("::")),
                 vec![source.to_owned()],
@@ -145,10 +209,47 @@ impl ModuleExtractor<'_> {
             ));
             return;
         }
-        if !self.insert_module(&module, source, declaration_line) {
-            return;
+        match self.register_module(&module, source, declaration) {
+            Registration::New => self.read_source(
+                path,
+                source,
+                &module,
+                &module_directory,
+                declaration.line,
+                true,
+            ),
+            Registration::Alternative => {
+                if self
+                    .alternatives
+                    .insert((module.clone(), source.to_owned()))
+                {
+                    self.alternative_depth += 1;
+                    self.read_source(
+                        path,
+                        source,
+                        &module,
+                        &module_directory,
+                        declaration.line,
+                        false,
+                    );
+                    self.alternative_depth -= 1;
+                }
+            }
+            Registration::Known | Registration::Conflict => {}
         }
+    }
 
+    /// Reads and walks the file of a module. A file that cannot be read or parsed marks the module
+    /// as unparsed, unless the file is an alternative one.
+    fn read_source(
+        &mut self,
+        path: &Path,
+        source: &str,
+        module: &LogicalModule,
+        module_directory: &Path,
+        declaration_line: Option<usize>,
+        marks_module: bool,
+    ) {
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
             Err(error) => {
@@ -160,7 +261,10 @@ impl ModuleExtractor<'_> {
                     Vec::new(),
                     Some(error.to_string()),
                 );
-                self.unparsed_modules.insert(module, diagnostic.clone());
+                if marks_module {
+                    self.unparsed_modules
+                        .insert(module.clone(), diagnostic.clone());
+                }
                 self.diagnostics.push(diagnostic);
                 return;
             }
@@ -176,7 +280,10 @@ impl ModuleExtractor<'_> {
                     Vec::new(),
                     Some(error.to_string()),
                 );
-                self.unparsed_modules.insert(module, diagnostic.clone());
+                if marks_module {
+                    self.unparsed_modules
+                        .insert(module.clone(), diagnostic.clone());
+                }
                 self.diagnostics.push(diagnostic);
                 return;
             }
@@ -190,30 +297,50 @@ impl ModuleExtractor<'_> {
             &parsed.items,
             path,
             source,
-            &module,
-            &module_directory,
-            false,
+            module,
+            module_directory,
+            ItemContext::FILE,
         );
         self.active_files.pop();
     }
 
-    fn insert_module(&mut self, module: &LogicalModule, source: &str, line: Option<usize>) -> bool {
-        if let Some(existing) = self.index.get(module) {
-            if existing == source {
-                return false;
+    fn register_module(
+        &mut self,
+        module: &LogicalModule,
+        source: &str,
+        declaration: Declaration,
+    ) -> Registration {
+        let Some(existing) = self.index.get(module) else {
+            self.index.insert(module.clone(), source.to_owned());
+            if declaration.conditional {
+                self.conditional_modules.insert(module.clone());
             }
-            self.diagnostics.push(ExtractionDiagnostic::new(
-                source,
-                line,
-                ExtractionDiagnosticKind::AmbiguousModule,
-                Some(module.segments.join("::")),
-                vec![existing.clone(), source.to_owned()],
-                None,
-            ));
-            return false;
+            return Registration::New;
+        };
+        if existing == source {
+            return Registration::Known;
         }
-        self.index.insert(module.clone(), source.to_owned());
-        true
+        if self.is_alternative(module, declaration) {
+            return Registration::Alternative;
+        }
+        self.diagnostics.push(ExtractionDiagnostic::new(
+            source,
+            declaration.line,
+            ExtractionDiagnosticKind::AmbiguousModule,
+            Some(module.segments.join("::")),
+            vec![existing.clone(), source.to_owned()],
+            None,
+        ));
+        Registration::Conflict
+    }
+
+    /// Returns whether another file for a known module is a `cfg` alternative: one of the two
+    /// declarations depends on `cfg`, or an alternative file declares the module. Two declarations
+    /// that do not depend on `cfg` cannot both compile, so they stay ambiguous.
+    fn is_alternative(&self, module: &LogicalModule, declaration: Declaration) -> bool {
+        declaration.conditional
+            || self.alternative_depth > 0
+            || self.conditional_modules.contains(module)
     }
 
     fn walk_items(
@@ -223,7 +350,7 @@ impl ModuleExtractor<'_> {
         source: &str,
         module: &LogicalModule,
         module_directory: &Path,
-        inside_inline_module: bool,
+        context: ItemContext,
     ) {
         for item in items {
             match item {
@@ -233,35 +360,68 @@ impl ModuleExtractor<'_> {
                     source,
                     module,
                     module_directory,
-                    inside_inline_module,
+                    context,
                 ),
                 Item::Use(item_use) => {
-                    self.collect_attributes(&item_use.attrs, source, module);
-                    self.collect_use(item_use, source, module);
+                    self.collect_attributes(&item_use.attrs, source, module, context.origin);
+                    self.collect_use(item_use, source, module, context.origin);
                 }
                 Item::ExternCrate(item_extern) => {
-                    self.collect_attributes(&item_extern.attrs, source, module);
-                    self.collect_extern_crate(item_extern, source, module);
+                    self.collect_attributes(&item_extern.attrs, source, module, context.origin);
+                    self.collect_extern_crate(item_extern, source, module, context.origin);
                 }
-                item => {
-                    for reference in references_in_item(item) {
-                        self.references.push(RawReference {
-                            source: source.to_owned(),
-                            module: module.clone(),
-                            segments: reference.segments,
-                            leading_colon: reference.leading_colon,
-                            kind: reference.kind,
-                            line: reference.line,
-                            column: reference.column,
-                            binding: reference.binding,
-                            declaration: reference.declaration,
-                            ignored: false,
-                            origin: reference.origin,
-                            written: reference.written,
-                        });
+                Item::Macro(item_macro) => {
+                    if let Some(macro_items) = module_items_in_macro(item_macro) {
+                        // Items in the input of a macro call that declares modules, as tokio's
+                        // `cfg_rt! { pub mod runtime; }` does, are items of this module.
+                        let references = references_in_macro_call(item_macro, context.origin);
+                        self.push_references(references, source, module, false);
+                        self.walk_items(
+                            &macro_items,
+                            source_path,
+                            source,
+                            module,
+                            module_directory,
+                            ItemContext {
+                                origin: ReferenceOrigin::MacroInput,
+                                ..context
+                            },
+                        );
+                    } else {
+                        let references = references_in_item(item, context.origin);
+                        self.push_references(references, source, module, true);
                     }
                 }
+                item => {
+                    let references = references_in_item(item, context.origin);
+                    self.push_references(references, source, module, true);
+                }
             }
+        }
+    }
+
+    fn push_references(
+        &mut self,
+        references: Vec<VisitedReference>,
+        source: &str,
+        module: &LogicalModule,
+        keeps_bindings: bool,
+    ) {
+        for reference in references {
+            self.references.push(RawReference {
+                source: source.to_owned(),
+                module: module.clone(),
+                segments: reference.segments,
+                leading_colon: reference.leading_colon,
+                kind: reference.kind,
+                line: reference.line,
+                column: reference.column,
+                binding: reference.binding.filter(|_| keeps_bindings),
+                declaration: reference.declaration,
+                ignored: false,
+                origin: reference.origin,
+                written: reference.written,
+            });
         }
     }
 
@@ -272,9 +432,9 @@ impl ModuleExtractor<'_> {
         source: &str,
         module: &LogicalModule,
         module_directory: &Path,
-        inside_inline_module: bool,
+        context: ItemContext,
     ) {
-        self.collect_attributes(&item.attrs, source, module);
+        self.collect_attributes(&item.attrs, source, module, context.origin);
         let line = item.span().start().line.max(1);
         let name = item.ident.to_string();
         let mut child_segments = module.segments.clone();
@@ -285,27 +445,20 @@ impl ModuleExtractor<'_> {
             target: module.target.clone(),
             segments: child_segments,
         };
-        let mut absolute_path = vec!["crate".to_owned()];
-        absolute_path.extend(child_module.segments.iter().cloned());
-        let (reference_line, column) = item_position(&item.vis, item.mod_token.span);
-        self.references.push(RawReference {
-            source: source.to_owned(),
-            module: module.clone(),
-            segments: absolute_path,
-            leading_colon: false,
-            kind: ImportKind::Mod,
-            line: reference_line,
-            column,
-            binding: Some(name.clone()),
-            declaration: Some(DeclarationSpan::new(item.span())),
-            ignored: false,
-            origin: ReferenceOrigin::Source,
-            written: format!("{}mod {name}", written_visibility(&item.vis)),
-        });
+        let declaration = Declaration {
+            line: Some(line),
+            in_macro: context.in_macro(),
+            conditional: context.in_macro(),
+        };
 
         let path_attribute = self.path_attribute(&item.attrs, source, line);
         if let Some((_, inline_items)) = &item.content {
-            if !self.insert_module(&child_module, source, Some(line)) {
+            self.push_module_reference(item, source, module, &child_module, context.origin);
+            // An inline module declared once for each `cfg` has each of its bodies read.
+            if matches!(
+                self.register_module(&child_module, source, declaration),
+                Registration::Conflict
+            ) {
                 return;
             }
             let child_directory = match path_attribute {
@@ -320,83 +473,136 @@ impl ModuleExtractor<'_> {
                 source,
                 &child_module,
                 &child_directory,
-                true,
+                ItemContext {
+                    inside_inline_module: true,
+                    ..context
+                },
             );
             return;
         }
         if matches!(path_attribute, PathAttribute::Invalid) {
+            self.push_module_reference(item, source, module, &child_module, context.origin);
             return;
         }
 
-        let candidates = match path_attribute {
+        let candidates = match &path_attribute {
             PathAttribute::Literal(relative) => {
-                let candidate = if inside_inline_module {
-                    module_directory.join(&relative)
+                let candidate = if context.inside_inline_module {
+                    module_directory.join(relative)
                 } else {
                     source_path
                         .parent()
-                        .map_or_else(|| relative.clone(), |parent| parent.join(&relative))
+                        .map_or_else(|| relative.clone(), |parent| parent.join(relative))
                 };
                 vec![canonical_if_existing(candidate)]
             }
-            PathAttribute::Absent => vec![
+            PathAttribute::Absent | PathAttribute::Invalid => vec![
                 module_directory.join(format!("{name}.rs")),
                 module_directory.join(&name).join("mod.rs"),
             ],
-            PathAttribute::Invalid => Vec::new(),
         };
-        let matches = candidates
+        let files = candidates
             .iter()
-            .filter_map(|candidate| {
-                self.available
-                    .get(candidate)
-                    .map(|identifier| (candidate.clone(), identifier.clone()))
-            })
+            .filter_map(|candidate| self.module_file(candidate))
             .collect::<Vec<_>>();
-
-        match matches.as_slice() {
-            [(path, identifier)] => {
-                self.walk_source(
-                    path,
-                    identifier,
-                    child_module,
-                    module_directory_for_file(path),
-                    Some(line),
-                );
-            }
-            [] => {
-                if let Some(excluded) = candidates
-                    .iter()
-                    .find_map(|candidate| self.excluded_module_source(candidate))
-                {
-                    // Retain the module prefix without reading the excluded file. This keeps
-                    // qualified references from falling back to an included parent module.
-                    self.excluded_modules
-                        .entry(child_module)
-                        .or_insert(excluded);
-                } else {
-                    self.diagnostics.push(ExtractionDiagnostic::new(
-                        source,
-                        Some(line),
-                        ExtractionDiagnosticKind::MissingModule,
-                        Some(name),
-                        candidates.iter().map(|path| display_path(path)).collect(),
-                        None,
-                    ));
-                }
-            }
-            _ => self.diagnostics.push(ExtractionDiagnostic::new(
+        if files.len() > 1 {
+            self.push_module_reference(item, source, module, &child_module, context.origin);
+            self.diagnostics.push(ExtractionDiagnostic::new(
                 source,
                 Some(line),
                 ExtractionDiagnosticKind::AmbiguousModule,
                 Some(name),
-                matches
-                    .iter()
-                    .map(|(_, identifier)| identifier.clone())
-                    .collect(),
+                files.into_iter().map(|file| file.identifier).collect(),
                 None,
-            )),
+            ));
+            return;
         }
+
+        let Some(first) = files.first() else {
+            if let Some(excluded) = candidates
+                .iter()
+                .find_map(|candidate| self.excluded_module_source(candidate))
+            {
+                self.push_module_reference(item, source, module, &child_module, context.origin);
+                // Retain the module prefix without reading the excluded file. This keeps
+                // qualified references from falling back to an included parent module.
+                self.excluded_modules
+                    .entry(child_module)
+                    .or_insert(excluded);
+            } else if !declaration.in_macro {
+                // A macro can drop or rewrite the declarations in its input, so only a
+                // declaration outside macro calls needs its file.
+                self.push_module_reference(item, source, module, &child_module, context.origin);
+                self.diagnostics.push(ExtractionDiagnostic::new(
+                    source,
+                    Some(line),
+                    ExtractionDiagnosticKind::MissingModule,
+                    Some(name),
+                    candidates.iter().map(|path| display_path(path)).collect(),
+                    None,
+                ));
+            }
+            return;
+        };
+        // The module path leads to the first file, so an alternative file gets no `mod`
+        // reference that would lead there.
+        let alternative = self
+            .index
+            .get(&child_module)
+            .is_some_and(|existing| *existing != first.identifier)
+            && self.is_alternative(&child_module, declaration);
+        if !alternative {
+            self.push_module_reference(item, source, module, &child_module, context.origin);
+        }
+        for file in &files {
+            self.walk_source(
+                &file.path,
+                &file.identifier,
+                child_module.clone(),
+                file.module_directory.clone(),
+                declaration,
+            );
+        }
+    }
+
+    /// Returns the source file at `candidate`, with the directory its own `mod` declarations
+    /// start from.
+    fn module_file(&self, candidate: &Path) -> Option<ModuleFile> {
+        let identifier = self.available.get(candidate)?.clone();
+        Some(ModuleFile {
+            path: candidate.to_path_buf(),
+            identifier,
+            module_directory: module_directory_for_file(candidate),
+        })
+    }
+
+    /// Records a `mod` declaration as a reference from the declaring file to the module.
+    fn push_module_reference(
+        &mut self,
+        item: &ItemMod,
+        source: &str,
+        module: &LogicalModule,
+        child_module: &LogicalModule,
+        origin: ReferenceOrigin,
+    ) {
+        let name = item.ident.to_string();
+        let mut absolute_path = vec!["crate".to_owned()];
+        absolute_path.extend(child_module.segments.iter().cloned());
+        let (line, column) = item_position(&item.vis, item.mod_token.span);
+        self.references.push(RawReference {
+            source: source.to_owned(),
+            module: module.clone(),
+            segments: absolute_path,
+            leading_colon: false,
+            kind: ImportKind::Mod,
+            line,
+            column,
+            binding: Some(name.clone()),
+            declaration: Some(DeclarationSpan::new(item.span())),
+            ignored: false,
+            origin,
+            written: format!("{}mod {name}", written_visibility(&item.vis)),
+        });
     }
 
     fn excluded_module_source(&self, path: &Path) -> Option<String> {
@@ -406,7 +612,13 @@ impl ModuleExtractor<'_> {
         .then_some(identifier)
     }
 
-    fn collect_use(&mut self, item: &ItemUse, source: &str, module: &LogicalModule) {
+    fn collect_use(
+        &mut self,
+        item: &ItemUse,
+        source: &str,
+        module: &LogicalModule,
+        origin: ReferenceOrigin,
+    ) {
         let kind = if matches!(item.vis, Visibility::Inherited) {
             ImportKind::Use
         } else {
@@ -426,7 +638,7 @@ impl ModuleExtractor<'_> {
                 binding: flattened.binding,
                 declaration: Some(DeclarationSpan::new(item.span())),
                 ignored: false,
-                origin: ReferenceOrigin::Source,
+                origin,
                 written,
             });
         }
@@ -437,6 +649,7 @@ impl ModuleExtractor<'_> {
         item: &ItemExternCrate,
         source: &str,
         module: &LogicalModule,
+        origin: ReferenceOrigin,
     ) {
         let (line, column) = item_position(&item.vis, item.extern_token.span);
         self.references.push(RawReference {
@@ -454,7 +667,7 @@ impl ModuleExtractor<'_> {
             ),
             declaration: Some(DeclarationSpan::new(item.span())),
             ignored: false,
-            origin: ReferenceOrigin::Source,
+            origin,
             written: written_extern_crate(item),
         });
     }
@@ -464,23 +677,10 @@ impl ModuleExtractor<'_> {
         attributes: &[Attribute],
         source: &str,
         module: &LogicalModule,
+        origin: ReferenceOrigin,
     ) {
-        for reference in references_in_attributes(attributes) {
-            self.references.push(RawReference {
-                source: source.to_owned(),
-                module: module.clone(),
-                segments: reference.segments,
-                leading_colon: reference.leading_colon,
-                kind: reference.kind,
-                line: reference.line,
-                column: reference.column,
-                binding: None,
-                declaration: reference.declaration,
-                ignored: false,
-                origin: reference.origin,
-                written: reference.written,
-            });
-        }
+        let references = references_in_attributes(attributes, origin);
+        self.push_references(references, source, module, false);
     }
 
     fn path_attribute(
@@ -519,6 +719,14 @@ enum PathAttribute {
     Absent,
     Literal(PathBuf),
     Invalid,
+}
+
+/// A source file found for a `mod` declaration.
+struct ModuleFile {
+    path: PathBuf,
+    identifier: String,
+    /// The directory from which the `mod` declarations of the file start.
+    module_directory: PathBuf,
 }
 
 fn canonical_if_existing(path: PathBuf) -> PathBuf {
