@@ -2,8 +2,8 @@ use std::mem;
 
 use proc_macro2::{Delimiter, Ident, Spacing, Span, TokenStream, TokenTree};
 use syn::{
-    Attribute, Block, Expr, Item, ItemExternCrate, ItemMacro, ItemUse, Macro, Meta, Path, Stmt,
-    Token, Type, Visibility,
+    Attribute, Block, Expr, File, Item, ItemExternCrate, ItemMacro, ItemUse, Macro, Meta, Path,
+    Stmt, Token, Type, Visibility,
     parse::{ParseStream, Parser},
     punctuated::Punctuated,
     spanned::Spanned,
@@ -74,8 +74,11 @@ pub(crate) struct VisitedReference {
     pub binding: Option<String>,
 }
 
-pub(crate) fn references_in_item(item: &Item) -> Vec<VisitedReference> {
+/// Returns the references in a module-level item written where `origin` says: in the file itself
+/// or in the input of a macro call that declares modules.
+pub(crate) fn references_in_item(item: &Item, origin: ReferenceOrigin) -> Vec<VisitedReference> {
     let mut visitor = ReferenceVisitor {
+        origin,
         module_level: matches!(item, Item::Macro(_)),
         ..ReferenceVisitor::default()
     };
@@ -83,12 +86,50 @@ pub(crate) fn references_in_item(item: &Item) -> Vec<VisitedReference> {
     visitor.references
 }
 
-pub(crate) fn references_in_attributes(attributes: &[Attribute]) -> Vec<VisitedReference> {
-    let mut visitor = ReferenceVisitor::default();
+pub(crate) fn references_in_attributes(
+    attributes: &[Attribute],
+    origin: ReferenceOrigin,
+) -> Vec<VisitedReference> {
+    let mut visitor = ReferenceVisitor {
+        origin,
+        ..ReferenceVisitor::default()
+    };
     for attribute in attributes {
         visitor.visit_attribute(attribute);
     }
     visitor.references
+}
+
+/// Returns the references in the attributes and the path of a module-level macro call, without
+/// those in its input.
+pub(crate) fn references_in_macro_call(
+    item: &ItemMacro,
+    origin: ReferenceOrigin,
+) -> Vec<VisitedReference> {
+    let mut visitor = ReferenceVisitor {
+        origin,
+        ..ReferenceVisitor::default()
+    };
+    for attribute in &item.attrs {
+        visitor.visit_attribute(attribute);
+    }
+    if !calls_exported_macro(&item.mac.path) {
+        visitor.record_path(&item.mac.path, ImportKind::MacroReference);
+    }
+    visitor.references
+}
+
+/// Returns the items in the input of a module-level macro call when they declare a module, as in
+/// `cfg_rt! { pub mod runtime; }`, also through another macro call in the input.
+///
+/// The input is read as the contents of a file, inner attributes included, or else each
+/// brace-delimited group in it is. The groups cover every branch of
+/// `cfg_if! { if #[cfg(unix)] { mod unix; } else { mod other; } }`, since the analysis does not
+/// evaluate `cfg`. Input that declares no module, input that nests too deeply and the input of
+/// macros that take no code return `None`, so that it is read as macro input.
+pub(crate) fn module_items_in_macro(item: &ItemMacro) -> Option<Vec<Item>> {
+    let items = items_in_macro_input(&item.mac)?;
+    declares_modules(&items).then_some(items)
 }
 
 /// Returns the one-based line and column at which an item's visibility or keyword starts.
@@ -549,7 +590,7 @@ fn nested_metas(meta: &Meta) -> Option<Punctuated<Meta, Token![,]>> {
 ///
 /// The depth is measured without recursion, since the input can nest deeply enough to exhaust
 /// the stack.
-fn nests_too_deeply(tokens: &TokenStream) -> bool {
+pub(crate) fn nests_too_deeply(tokens: &TokenStream) -> bool {
     let mut pending = vec![(tokens.clone(), 0)];
     while let Some((stream, depth)) = pending.pop() {
         for tree in stream {
@@ -562,6 +603,57 @@ fn nests_too_deeply(tokens: &TokenStream) -> bool {
         }
     }
     false
+}
+
+/// Returns the items in the input of a module-level macro call: the whole input when it parses as
+/// the contents of a file, or else the items of each brace-delimited group that does.
+fn items_in_macro_input(mac: &Macro) -> Option<Vec<Item>> {
+    if mac.path.is_ident("macro_rules")
+        || !takes_code(&mac.path)
+        || !mentions_mod(&mac.tokens)
+        || nests_too_deeply(&mac.tokens)
+    {
+        return None;
+    }
+    if let Ok(file) = syn::parse2::<File>(mac.tokens.clone()) {
+        return Some(file.items);
+    }
+    let mut items = None::<Vec<Item>>;
+    for tree in mac.tokens.clone() {
+        if let TokenTree::Group(group) = tree {
+            if group.delimiter() == Delimiter::Brace {
+                if let Ok(file) = syn::parse2::<File>(group.stream()) {
+                    items.get_or_insert_with(Vec::new).extend(file.items);
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Returns whether the keyword `mod` occurs in `tokens`, measured without recursion.
+fn mentions_mod(tokens: &TokenStream) -> bool {
+    let mut pending = vec![tokens.clone()];
+    while let Some(stream) = pending.pop() {
+        for tree in stream {
+            match tree {
+                TokenTree::Ident(ident) if ident == "mod" => return true,
+                TokenTree::Group(group) => pending.push(group.stream()),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn declares_modules(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Mod(_) => true,
+        Item::Macro(item) => {
+            items_in_macro_input(&item.mac).is_some_and(|items| declares_modules(&items))
+        }
+        _ => false,
+    })
 }
 
 fn parse_items(input: ParseStream) -> syn::Result<Vec<Item>> {
@@ -868,7 +960,7 @@ mod tests {
 
     use syn::Item;
 
-    use super::{MAX_INPUT_NESTING, references_in_item};
+    use super::{MAX_INPUT_NESTING, module_items_in_macro, references_in_item};
     use crate::common::{
         ImportKind,
         extraction::dependency::ReferenceOrigin::{self, MacroInput, MacroTemplate, Source},
@@ -889,7 +981,7 @@ mod tests {
             }
         "#;
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        let references = references_in_item(&item);
+        let references = references_in_item(&item, Source);
         let paths = references
             .iter()
             .map(|reference| reference.segments.join("::"))
@@ -919,7 +1011,7 @@ mod tests {
 
     fn visited(source: &str) -> Vec<(String, ImportKind, usize, usize)> {
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        references_in_item(&item)
+        references_in_item(&item, Source)
             .into_iter()
             .map(|reference| {
                 let path = reference.segments.join("::");
@@ -945,7 +1037,7 @@ mod tests {
     /// Returns each reference as written, with the context in which it was written.
     fn written(source: &str) -> Vec<(String, ReferenceOrigin)> {
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        references_in_item(&item)
+        references_in_item(&item, Source)
             .into_iter()
             .map(|reference| (reference.written, reference.origin))
             .collect()
@@ -1033,7 +1125,7 @@ mod tests {
     fn binds_the_names_that_imports_in_module_level_macro_input_declare() {
         let bindings = |source: &str| {
             let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-            references_in_item(&item)
+            references_in_item(&item, Source)
                 .into_iter()
                 .map(|reference| (reference.written, reference.binding))
                 .collect::<Vec<_>>()
@@ -1328,7 +1420,7 @@ struct Settings;";
             "#[derive(serde::Serialize, crate::macros::Local)] struct Value;",
         )
         .expect("fixture item should parse");
-        let references = references_in_item(&item);
+        let references = references_in_item(&item, Source);
 
         assert!(references.iter().any(|reference| {
             reference.segments == ["serde", "Serialize"]
@@ -1338,5 +1430,102 @@ struct Settings;";
             reference.segments == ["crate", "macros", "Local"]
                 && reference.kind == ImportKind::MacroReference
         }));
+    }
+
+    /// Returns the names of the modules declared in the input of a module-level macro call, also
+    /// through the macro calls in that input.
+    fn declared_modules(source: &str) -> Option<Vec<String>> {
+        fn collect(items: &[Item], names: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    Item::Mod(item) => names.push(item.ident.to_string()),
+                    Item::Macro(item) => {
+                        if let Some(items) = module_items_in_macro(item) {
+                            collect(&items, names);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Item::Macro(item) = syn::parse_str::<Item>(source).expect("fixture item should parse")
+        else {
+            panic!("fixture should be a macro call");
+        };
+        let items = module_items_in_macro(&item)?;
+        let mut names = Vec::new();
+        collect(&items, &mut names);
+        Some(names)
+    }
+
+    #[test]
+    fn reads_the_modules_that_macro_input_declares_in_every_cfg_branch() {
+        assert_eq!(
+            declared_modules("cfg_rt! { pub mod runtime; pub use runtime::Runtime; }"),
+            Some(vec!["runtime".to_owned()])
+        );
+        assert_eq!(
+            declared_modules(
+                "cfg_if::cfg_if! {
+                    if #[cfg(unix)] { mod unix; } else if #[cfg(windows)] { mod windows; }
+                    else { mod other; }
+                }"
+            ),
+            Some(vec![
+                "unix".to_owned(),
+                "windows".to_owned(),
+                "other".to_owned()
+            ])
+        );
+        assert_eq!(
+            declared_modules("cfg_feature! { #![feature = \"client\"] pub mod client; }"),
+            Some(vec!["client".to_owned()])
+        );
+        assert_eq!(
+            declared_modules("cfg_net! { cfg_io! { mod nested; } }"),
+            Some(vec!["nested".to_owned()])
+        );
+        assert_eq!(
+            declared_modules("switch! { crate::cfg::web => { mod web; } _ => { mod fallback; } }"),
+            Some(vec!["web".to_owned(), "fallback".to_owned()])
+        );
+    }
+
+    #[test]
+    fn leaves_macro_input_without_modules_to_be_read_as_macro_input() {
+        assert_eq!(
+            declared_modules("cfg_net! { pub use crate::net::TcpStream; }"),
+            None
+        );
+        assert_eq!(declared_modules("stringify! { mod text; }"), None);
+        assert_eq!(
+            declared_modules("macro_rules! declare { () => { mod a; }; }"),
+            None
+        );
+        assert_eq!(declared_modules("vec![1, 2, 3];"), None);
+    }
+
+    #[test]
+    fn reads_modules_in_macro_input_only_up_to_the_nesting_limit() {
+        let declaration = |depth: usize| {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            format!("cfg_net! {{ mod net; const ROWS: u8 = {open}0{close}; }}")
+        };
+
+        assert_eq!(
+            declared_modules(&declaration(MAX_INPUT_NESTING)),
+            Some(vec!["net".to_owned()])
+        );
+        assert_eq!(declared_modules(&declaration(MAX_INPUT_NESTING + 1)), None);
+
+        let nested_calls = |depth: usize| {
+            let (open, close) = ("cfg_net! { ".repeat(depth), " }".repeat(depth));
+            format!("cfg_net! {{ {open}mod deep;{close} }}")
+        };
+        assert_eq!(
+            declared_modules(&nested_calls(MAX_INPUT_NESTING)),
+            Some(vec!["deep".to_owned()])
+        );
+        assert_eq!(declared_modules(&nested_calls(MAX_INPUT_NESTING + 1)), None);
     }
 }

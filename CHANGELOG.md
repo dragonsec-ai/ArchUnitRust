@@ -27,6 +27,23 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   `quote!`, `macro_rules!` matchers, transcriber paths through `self`, `super` or a metavariable,
   and `crate::name!` calls of exported macros. A relative path in macro or attribute input
   resolves only from its own module.
+- Modules declared inside a macro call are read. When the input of a module-level macro call
+  declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the whole input, or each
+  brace-delimited branch as in `cfg_if!`, is read as items of the calling module, up to the
+  24-level nesting limit. Before, these modules and everything they import were invisible, so
+  rules over them passed without a diagnostic; existing rules can find new violations. A
+  declaration in a macro call whose file is missing is skipped, since the macro can drop it.
+- Each file that `cfg` can pick for a module is read in that module: a second declaration under
+  another `#[cfg]` or in a macro call, and every file named by `#[cfg_attr(..., path = "...")]`.
+  These were reported as ambiguous or missing modules, which kept rules over the declaring files
+  from being checked. Paths to such a module lead to its first file. An inline module declared once
+  per `cfg` has each of its bodies read. A file named by `#[path]` declares its modules as its
+  siblings, as rustc reads it, and `mod r#match;` finds `match.rs`.
+- A file that no `mod` declaration reaches, such as one declared by a `macro_rules!` transcriber,
+  is read as the module its location names and reported with the new `unreached-file` diagnostic
+  (`ExtractionDiagnosticKind::UnreachedFile`), which says how the file was read or why it was not.
+  Diagnostics about such files never keep a rule from being checked. A file below a module that
+  does not parse stays unread, so paths through that module still report incomplete analysis.
 - The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
   cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
   long ring of modules cannot overflow the stack.

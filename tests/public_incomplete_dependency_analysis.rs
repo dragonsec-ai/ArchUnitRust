@@ -86,6 +86,23 @@ fn selected_paths_block_on_an_unparsed_intermediate_module() {
             .iter()
             .all(|diagnostic| diagnostic.source() != "src/excluded.rs")
     );
+    // The file below the module that does not parse is not read by its location, so paths
+    // through that module keep blocking.
+    let unread = extraction
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.source() == hidden
+                && diagnostic.kind() == ExtractionDiagnosticKind::UnreachedFile
+        })
+        .expect("the file below the unparsed module should be reported");
+    assert_eq!(
+        unread.detail(),
+        Some(
+            "no mod declaration reaches the file and crate::broken around it cannot be parsed, \
+             so it is not read"
+        )
+    );
 
     for selected in ["src/selected.rs", "src/through_alias.rs"] {
         let error = rule(selected, hidden)
