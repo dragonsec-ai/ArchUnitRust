@@ -20,14 +20,22 @@ pub fn extract_dependencies(
     options: SourceOptions,
 ) -> Result<DependencyExtraction, ArchUnitError> {
     let sources = enumerate_source_files(project, options)?;
-    Ok(extract_dependencies_from_sources(project, options, &sources).0)
+    Ok(extract_dependencies_from_sources(project, options, &sources).dependencies)
+}
+
+/// The dependencies of the selected sources, with what else the graph needs to know about them.
+pub(crate) struct SourceDependencies {
+    pub dependencies: DependencyExtraction,
+    pub path_blockers: BlockingDiagnosticsBySource,
+    /// The files that production targets compile only for tests, which are left out.
+    pub test_files: BTreeSet<String>,
 }
 
 pub(crate) fn extract_dependencies_from_sources(
     project: &CargoProject,
     options: SourceOptions,
     sources: &[SourceFile],
-) -> (DependencyExtraction, BlockingDiagnosticsBySource) {
+) -> SourceDependencies {
     let raw = extract_raw_dependencies(project, options, sources);
     let cargo_aliases = collect_cargo_aliases(&raw.references, project);
     let aliases = collect_aliases(&raw.references, &raw.index, cargo_aliases);
@@ -114,10 +122,11 @@ pub(crate) fn extract_dependencies_from_sources(
         );
     }
 
-    (
-        DependencyExtraction::new(references, diagnostics),
+    SourceDependencies {
+        dependencies: DependencyExtraction::new(references, diagnostics),
         path_blockers,
-    )
+        test_files: raw.test_files,
+    }
 }
 
 pub(crate) type BlockingDiagnosticsBySource = BTreeMap<String, BTreeSet<ExtractionDiagnostic>>;

@@ -59,6 +59,15 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   README quickstart's `in_path("src/database/**")` covers `src/database.rs`, the module's file in
   the Rust 2018 layout. Paths to `crate::database` lead to that file, so the quickstart rule passed
   although handlers called the database. The `Compiled:` line shows the extra alternative.
+- Code that production targets compile only for tests is left out by default: items under
+  `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
+  and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`
+  or `#[tokio::test]`. Before, a unit test that imported the database made
+  `service should not depend on infra` fail although the service never did. A test-only file is no
+  node of the graph. `CheckOptions::with_test_sources(true)` brings test code back with the test
+  targets, and `SourceOptions::with_test_code(true)` does so for the graph API. Code under
+  `#[cfg(any(test, feature = ".."))]` compiles without `test` and stays. Count and LCOM metrics still
+  read whole files.
 - The empty-selection guard also covers the target side of a rule. A dependency target selector
   that matches no file, a layer that a policy names as target but that has no file, and a slice
   name in `contain_dependency` that no file belongs to (or, for the target, no external crate has)

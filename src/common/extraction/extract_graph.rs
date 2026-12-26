@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use super::{
     CargoProject, DependencyLocation, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
     IncompleteDependencyAnalysis, SourceOptions, enumerate_source_files,
-    extract_dependencies::{BlockingDiagnosticsBySource, extract_dependencies_from_sources},
+    extract_dependencies::{
+        BlockingDiagnosticsBySource, SourceDependencies, extract_dependencies_from_sources,
+    },
 };
 use crate::common::{ArchUnitError, TechnicalError};
 
@@ -99,7 +101,8 @@ impl GraphExtraction {
 
 /// Extracts one deterministic graph from the selected Cargo project targets.
 ///
-/// Every discovered Rust source receives a marker self-edge. Classified dependency references
+/// Every discovered Rust source receives a marker self-edge, apart from a file that production
+/// targets compile only for tests while test code is left out. Classified dependency references
 /// become internal or external edges, while ambiguous and unknown references remain diagnostics.
 /// Parallel endpoint pairs are merged by [`Graph`].
 pub(crate) fn extract_graph_uncached(
@@ -107,10 +110,14 @@ pub(crate) fn extract_graph_uncached(
     options: SourceOptions,
 ) -> Result<GraphExtraction, ArchUnitError> {
     let sources = enumerate_source_files(project, options)?;
-    let (dependencies, path_blockers) =
-        extract_dependencies_from_sources(project, options, &sources);
+    let SourceDependencies {
+        dependencies,
+        path_blockers,
+        test_files,
+    } = extract_dependencies_from_sources(project, options, &sources);
     let mut edges = sources
         .iter()
+        .filter(|source| !test_files.contains(source.identifier()))
         .map(|source| Edge::self_edge(source.identifier()))
         .collect::<Vec<_>>();
 

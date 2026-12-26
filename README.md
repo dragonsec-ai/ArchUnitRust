@@ -78,8 +78,11 @@ cargo test --test architecture
 ```
 
 Cargo also runs this test as part of the full suite. ArchUnitRust discovers the containing
-Cargo package or workspace and checks production targets. If the source selector matches no files,
-the test fails, so a renamed directory cannot silently disable the rule.
+Cargo package or workspace and checks production code: the production targets, without the code
+they compile only for tests, such as `#[cfg(test)] mod tests`. A unit test may import what the
+production code must not. `CheckOptions::with_test_sources(true)` checks test code too. If the
+source selector matches no files, the test fails, so a renamed directory cannot silently disable
+the rule.
 
 To run the tests for every member of a Cargo workspace, use this command in CI.
 

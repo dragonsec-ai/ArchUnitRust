@@ -40,8 +40,9 @@ For example, the following workspace exclusion omits a generated directory from 
 crates/service/src/generated/
 ```
 
-Cargo production targets remain the default. Use `CheckOptions::with_test_sources(true)` to
-include development targets. If an exclusion empties a selection, the rule reports
+Cargo production targets remain the default, now without the code they compile only for tests,
+such as `#[cfg(test)] mod tests`. Use `CheckOptions::with_test_sources(true)` to include
+development targets and that test code. If an exclusion empties a selection, the rule reports
 `EmptyTestViolation` by default. See [workspace exclusions](running.md#exclude-sources-for-the-whole-workspace)
 for the supported ignore-file syntax.
 
