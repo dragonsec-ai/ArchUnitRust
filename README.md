@@ -15,7 +15,7 @@ Enforce architecture rules in Rust with ordinary Cargo tests. Catch dependency c
 database code out of your API, and check that modules follow your architecture diagram.
 When a rule fails, the test output shows the files and references responsible.
 
-[Quickstart](#-5-min-quickstart) • [Demo](#-demo) • [Use cases](#-use-cases) • [Examples](#-example-projects) • [Features](#-features) • [Contributing](#-contributing) • [User guide](https://dragonsec-ai.github.io/ArchUnitRust/) • [API reference](https://dragonsec-ai.github.io/ArchUnitRust/api/archunit/)
+[Quickstart](#-5-min-quickstart) • [Demo](#-demo) • [Use cases](#-use-cases) • [Examples](#-example-projects) • [Used By](#-used-by) • [Features](#-features) • [Contributing](#-contributing) • [User guide](https://dragonsec-ai.github.io/ArchUnitRust/) • [API reference](https://dragonsec-ai.github.io/ArchUnitRust/api/archunit/)
 
 The [1.x compatibility contract](https://dragonsec-ai.github.io/ArchUnitRust/compatibility.html)
 covers the supported Rust API, analysis defaults, and report formats.
@@ -126,6 +126,14 @@ fixes a violation, person or agent, then sees why the rule exists.
 | [A crate using the published library](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/fixtures/registry_consumer/tests/architecture.rs) | A single integration test keeps the API independent of persistence. |
 | [A layered Cargo project](https://github.com/dragonsec-ai/ArchUnitRust/tree/main/tests/fixtures/layered_project) | Follow the imports through the API, application and database modules, then see [the test that catches the forbidden edge](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/public_layers_api.rs). |
 | [ArchUnitRust’s own architecture tests](https://github.com/dragonsec-ai/ArchUnitRust/blob/main/tests/architecture.rs) | The crate checks dependencies between its own domains and detects executable cycles inside each one. |
+
+## 🏢 Used By
+
+Organizations whose public repositories use ArchUnitRust:
+
+- **Hikari Systems**: [conversation-data-service](https://github.com/Hikari-Systems/conversation-data-service), [hs-utils-rs](https://github.com/Hikari-Systems/hs-utils-rs), [image-service](https://github.com/Hikari-Systems/image-service), [payment-data-service](https://github.com/Hikari-Systems/payment-data-service), [simmer-mcp](https://github.com/Hikari-Systems/simmer-mcp), [video-service](https://github.com/Hikari-Systems/video-service)
+
+_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
