@@ -110,12 +110,24 @@ fn format_empty_target(violation: &EmptyTestViolation, target: &EmptyTarget) -> 
                 "Empty slice: this rule names the slice '{name}', but no file belongs to it ({found}), so the rule never sees a dependency from or to it."
             )
         }
+        EmptyTarget::ExternalCrate { .. } => format!(
+            "Empty target: no external crate matches {patterns} (an external module target of this rule), so the rule never sees a dependency on it."
+        ),
     };
-    let details = [
-        "This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.".to_owned(),
-        "Usually the pattern or name has a typo, or the files were moved or renamed.".to_owned(),
-        EMPTY_TEST_OPT_OUT.replace("If the selection is meant", "If the target is meant"),
-    ];
+    let mut details = Vec::new();
+    if let EmptyTarget::ExternalCrate { workspace_crates } = target {
+        for name in workspace_crates {
+            details.push(format!(
+                "'{name}' is a crate of this workspace, so a dependency on it is a dependency on its files: name them with depend_on_files() instead."
+            ));
+        }
+    }
+    details.push("This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.".to_owned());
+    details.push(match target {
+        EmptyTarget::ExternalCrate { .. } => "Usually the crate name has a typo, or the crate is no dependency in Cargo.toml. A pattern starts with the name the code uses for the crate, after renames.".to_owned(),
+        _ => "Usually the pattern or name has a typo, or the files were moved or renamed.".to_owned(),
+    });
+    details.push(EMPTY_TEST_OPT_OUT.replace("If the selection is meant", "If the target is meant"));
 
     TestViolation::new(message, details.join("\n"))
 }
@@ -521,6 +533,44 @@ mod tests {
             files.details,
             "This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.\nUsually the pattern or name has a typo, or the files were moved or renamed.\nIf the target is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true)."
         );
+    }
+
+    #[test]
+    fn formats_an_external_crate_that_matches_nothing_with_a_workspace_crate_hint() {
+        let module = |pattern: &str| {
+            RegexFactory::default()
+                .module_path_matcher(pattern)
+                .expect("fixture selector should compile")
+        };
+        let typo = EmptyTestViolation::for_target(
+            EmptyTarget::ExternalCrate {
+                workspace_crates: Vec::new(),
+            },
+            [module("reqwset")],
+            true,
+        );
+        let workspace = EmptyTestViolation::for_target(
+            EmptyTarget::ExternalCrate {
+                workspace_crates: vec!["kernel".to_owned()],
+            },
+            [module("kernel::telemetry")],
+            true,
+        );
+
+        let [typo, workspace] = [typo, workspace]
+            .map(|violation| ViolationFactory::from_violation(&Violation::from(violation)));
+
+        assert_eq!(
+            typo.message,
+            "Empty target: no external crate matches 'reqwset' (an external module target of this rule), so the rule never sees a dependency on it."
+        );
+        assert_eq!(
+            typo.details,
+            "This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.\nUsually the crate name has a typo, or the crate is no dependency in Cargo.toml. A pattern starts with the name the code uses for the crate, after renames.\nIf the target is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true)."
+        );
+        assert!(workspace.details.starts_with(
+            "'kernel' is a crate of this workspace, so a dependency on it is a dependency on its files: name them with depend_on_files() instead.\nThis check is deliberate"
+        ));
     }
 
     #[test]

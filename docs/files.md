@@ -98,7 +98,12 @@ let _: &dyn Checkable = &no_io;
 ```
 
 Cargo renames matter: a dependency renamed in `Cargo.toml` is matched by the name available to
-source code. When imports for different `cfg`s lead one name to different paths, such as
+source code. A pattern whose crate, the part before the first `::`, matches no dependency in a
+`Cargo.toml` of the workspace and no sysroot crate such as `std` fails the rule with an empty
+target, as a misspelt file target does. A crate of the workspace is no external crate: a
+dependency on it is a dependency on its files, which `depend_on_files()` checks, and the failure
+says so. A misspelt module below an existing crate, such as `std::fss`, cannot be told from a
+module that the code does not use yet, so it is not reported. When imports for different `cfg`s lead one name to different paths, such as
 `std::os::unix` and `std::os::windows`, a reference through it is matched by the part the paths
 share, `std::os`.
 

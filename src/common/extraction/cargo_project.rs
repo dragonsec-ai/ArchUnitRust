@@ -421,6 +421,25 @@ impl CargoProject {
             .collect()
     }
 
+    /// Returns the names under which code can name a library of this workspace: each workspace
+    /// dependency under the name the code uses, and each library target's own name.
+    pub(crate) fn workspace_crate_names(&self) -> BTreeSet<String> {
+        let dependencies = self
+            .dependencies
+            .values()
+            .flatten()
+            .filter_map(|dependency| match &dependency.target {
+                CargoDependencyTarget::Internal(_) => Some(dependency.visible_name.clone()),
+                CargoDependencyTarget::External(_) => None,
+            });
+        self.targets
+            .iter()
+            .filter(|target| target.is_dependency_target())
+            .map(|target| normalize_crate_name(&target.name))
+            .chain(dependencies)
+            .collect()
+    }
+
     pub(crate) fn dependency_targets(
         &self,
         package: &str,

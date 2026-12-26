@@ -3,11 +3,12 @@ use crate::common::fluentapi::{RuleRationale, pattern_phrase, subject_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, Filter, PatternError, ProjectLocator, RegexFactory,
-        RuleDescription, UserError, extract_graph_with_options, locate_project_from,
-        per_external_edge, project_edges,
+        ArchUnitError, CargoProject, CheckOptions, EmptyTarget, EmptyTestViolation, Filter,
+        PatternError, PatternSyntax, ProjectLocator, RegexFactory, RuleDescription, UserError,
+        extract_graph_with_options, locate_project_from, per_external_edge, project_edges,
     },
     files::gather_external_module_dependency_violations,
+    violation::Violation,
 };
 
 use super::{
@@ -141,6 +142,11 @@ impl Checkable for DependOnExternalModuleCondition {
             ) {
                 return Ok(vec![violation]);
             }
+            let empty_targets =
+                empty_crate_violations(&project, self.module_filters(), self.is_negated(), options);
+            if !empty_targets.is_empty() {
+                return Ok(empty_targets);
+            }
 
             let edges = project_edges(extraction.graph(), per_external_edge());
             logger.log_progress(format!("external dependencies={}", edges.len()))?;
@@ -177,6 +183,53 @@ impl Checkable for DependOnExternalModuleCondition {
             .with_reason(self.rationale.reason());
         Some(description)
     }
+}
+
+/// Reports each module pattern whose crate matches no crate that the code can name as external,
+/// since a negated rule with such a target passes without checking anything.
+fn empty_crate_violations(
+    project: &CargoProject,
+    filters: &[Filter],
+    is_negated: bool,
+    options: &CheckOptions,
+) -> Vec<Violation> {
+    if options.allows_empty_tests() {
+        return Vec::new();
+    }
+    let external = project.external_crate_names();
+    let workspace = project.workspace_crate_names();
+    filters
+        .iter()
+        .filter_map(|filter| {
+            let crate_filter = crate_filter(filter)?;
+            if external.iter().any(|name| crate_filter.matches(name)) {
+                return None;
+            }
+            let workspace_crates = workspace
+                .iter()
+                .filter(|name| crate_filter.matches(name))
+                .cloned()
+                .collect();
+            Some(Violation::from(EmptyTestViolation::for_target(
+                EmptyTarget::ExternalCrate { workspace_crates },
+                [filter.clone()],
+                is_negated,
+            )))
+        })
+        .collect()
+}
+
+/// Returns a filter for the crate that a module glob names, the part before its first `::`, or
+/// `None` when that cannot be told, as for a regular expression.
+fn crate_filter(filter: &Filter) -> Option<Filter> {
+    let pattern = filter.pattern();
+    if pattern.syntax() != PatternSyntax::Glob {
+        return None;
+    }
+    let source = pattern.source().trim();
+    let source = source.strip_prefix("::").unwrap_or(source);
+    let crate_part = source.split("::").next().unwrap_or(source);
+    RegexFactory::default().module_path_matcher(crate_part).ok()
 }
 
 #[cfg(test)]

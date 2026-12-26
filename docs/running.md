@@ -228,8 +228,10 @@ retains its binding when `local_crate` is declared with `extern crate self as lo
 The default `EmptyTestViolation` protects against misspelled and stale scopes. It checks selected
 subjects, not derived edges, so an existing isolated file is not empty. It also checks what a rule
 names on its target side: a dependency target selector that matches no file, a target layer without
-files, and a slice name that no file belongs to each fail with an empty target, whose message names
-the pattern or name that matched nothing. Make a genuinely optional scope explicit:
+files, a slice name that no file belongs to, and an external module pattern whose crate is no
+dependency in a `Cargo.toml` of the workspace and no sysroot crate each fail with an empty target,
+whose message names the pattern or name that matched nothing. Make a genuinely optional scope
+explicit:
 
 ```rust,no_run
 use archunit::{CheckOptions, assert_passes, project_files};

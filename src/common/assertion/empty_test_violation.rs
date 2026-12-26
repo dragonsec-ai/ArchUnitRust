@@ -15,6 +15,14 @@ pub enum EmptyTarget {
         /// The slices that the rule's projection finds.
         existing: Vec<String>,
     },
+    /// An external module pattern whose crate, the part before the first `::`, matches no crate
+    /// that the code can name as external: no dependency in a `Cargo.toml` of the workspace and
+    /// no sysroot crate such as `std`.
+    ExternalCrate {
+        /// The crates of this workspace that the pattern names instead. Dependencies on them are
+        /// dependencies on files, which external module rules never see.
+        workspace_crates: Vec<String>,
+    },
 }
 
 /// A rule selected no subject and therefore judged nothing, or a target of the rule matched
@@ -73,6 +81,7 @@ impl EmptyTestViolation {
             EmptyTarget::Files => "dependency target files".to_owned(),
             EmptyTarget::Layer(name) => format!("target layer '{name}'"),
             EmptyTarget::Slice { name, .. } => format!("slice '{name}'"),
+            EmptyTarget::ExternalCrate { .. } => "external module target".to_owned(),
         };
         Self {
             target: Some(target),

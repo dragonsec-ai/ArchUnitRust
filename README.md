@@ -561,9 +561,9 @@ return values, so clone a partial builder when several rules share a scope.
 
 Every check is strict about stale selectors. A scope that selects no files returns an
 `EmptyTestViolation` instead of silently passing. The same holds for the other side of a rule: a
-dependency target selector, a target layer or a slice name that matches nothing fails with an empty
-target, because `should_not().depend_on_files().in_path("src/dbb/**")` would otherwise pass without
-checking anything. Make an intentionally optional scope explicit:
+dependency target selector, a target layer, a slice name or an external crate that matches nothing
+fails with an empty target, because `should_not().depend_on_files().in_path("src/dbb/**")` would
+otherwise pass without checking anything. Make an intentionally optional scope explicit:
 
 ```rust,no_run
 use archunit::{CheckOptions, assert_passes, project_files};

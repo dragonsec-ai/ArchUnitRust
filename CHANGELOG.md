@@ -98,11 +98,16 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   modules are built. The new `including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse])`
   counts them again.
 - The empty-selection guard also covers the target side of a rule. A dependency target selector
-  that matches no file, a layer that a policy names as target but that has no file, and a slice
-  name in `contain_dependency` that no file belongs to (or, for the target, no external crate has)
-  each fail with an empty-test violation whose new `target` field (`EmptyTarget`) says which
-  target matched nothing. Before, `should_not().depend_on_files().in_path("src/dbb/**")` passed
-  without checking anything. `CheckOptions::with_allow_empty_tests(true)` turns this check off too.
+  that matches no file, a layer that a policy names as target but that has no file, a slice
+  name in `contain_dependency` that no file belongs to (or, for the target, no external crate has),
+  and an external module pattern whose crate matches no dependency in a `Cargo.toml` of the
+  workspace and no sysroot crate each fail with an empty-test violation whose new `target` field
+  (`EmptyTarget`) says which target matched nothing. Before,
+  `should_not().depend_on_files().in_path("src/dbb/**")` and
+  `should_not().depend_on_external_modules().matching("reqwset")` passed without checking
+  anything. A pattern that names a crate of the workspace, such as `kernel::telemetry`, fails the
+  same way and says to name the crate's files with `depend_on_files()`.
+  `CheckOptions::with_allow_empty_tests(true)` turns this check off too.
 
 ### Failure messages and evidence
 

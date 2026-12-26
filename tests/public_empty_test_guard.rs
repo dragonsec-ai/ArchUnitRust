@@ -167,6 +167,82 @@ fn a_dependency_target_that_matches_no_file_fails_instead_of_passing() {
 }
 
 #[test]
+fn an_external_module_pattern_whose_crate_matches_no_crate_fails_instead_of_passing() {
+    let rule = |patterns: &[&str]| {
+        let (first, rest) = patterns.split_first().expect("one pattern");
+        rest.iter().fold(
+            project_files_in(fixture_root())
+                .in_file("crates/app/source/api.rs")
+                .should_not()
+                .depend_on_external_modules()
+                .matching(*first),
+            |rule, pattern| rule.matching(*pattern),
+        )
+    };
+    let empty_patterns = |violations: &[archunit::Violation]| {
+        violations
+            .iter()
+            .filter_map(archunit::Violation::as_empty_test)
+            .map(|data| data.selectors[0].pattern().source().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // `serde` is renamed to `wire_format` in the manifest, and `std:fs` lacks a colon.
+    let violations = rule(&["tokioo", "std::collections", "serde", "std:fs"])
+        .check()
+        .expect("the extraction fixture should be analyzable");
+
+    assert_eq!(empty_patterns(&violations), ["tokioo", "serde", "std:fs"]);
+    assert!(empty_targets(&violations).iter().all(|target| {
+        *target
+            == EmptyTarget::ExternalCrate {
+                workspace_crates: Vec::new(),
+            }
+    }));
+    let message = archunit::ViolationFactory::from_violation(&violations[0]).message;
+    assert_eq!(
+        message,
+        "Empty target: no external crate matches 'tokioo' (an external module target of this rule), so the rule never sees a dependency on it."
+    );
+
+    // Declared crates under the names the code uses, sysroot crates, globs and modules below
+    // them all name a crate that exists, whether or not the code uses it.
+    let existing = rule(&["tokio::sync", "wire_*", "build_only", "alloc", "std::fs"])
+        .check()
+        .expect("the extraction fixture should be analyzable");
+    assert!(empty_patterns(&existing).is_empty(), "{existing:?}");
+    assert_passes!(
+        rule(&["tokioo"]),
+        CheckOptions::new().with_allow_empty_tests(true)
+    );
+}
+
+#[test]
+fn an_external_module_pattern_for_a_workspace_crate_points_to_file_rules() {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace_modules_project");
+    let violations = project_files_in(fixture)
+        .in_path("app/src/**")
+        .should_not()
+        .depend_on_external_modules()
+        .matching("kernel::telemetry")
+        .check()
+        .expect("the workspace fixture should be analyzable");
+
+    assert_eq!(
+        empty_targets(&violations),
+        [EmptyTarget::ExternalCrate {
+            workspace_crates: vec!["kernel".to_owned()],
+        }]
+    );
+    let details = archunit::ViolationFactory::from_violation(&violations[0]).details;
+    assert!(
+        details.starts_with("'kernel' is a crate of this workspace, so a dependency on it is a dependency on its files: name them with depend_on_files() instead."),
+        "{details}"
+    );
+}
+
+#[test]
 fn a_target_layer_that_selects_no_file_fails_instead_of_passing() {
     let rule = project_layers_in(layered_fixture())
         .layer("api")
