@@ -37,7 +37,8 @@ pub(crate) fn extract_dependencies_from_sources(
     sources: &[SourceFile],
 ) -> SourceDependencies {
     let raw = extract_raw_dependencies(project, options, sources);
-    let cargo_aliases = collect_cargo_aliases(&raw.references, project);
+    let roots = crate_roots(&raw.index);
+    let cargo_aliases = collect_cargo_aliases(&raw.references, project, &raw.index, &roots);
     let aliases = collect_aliases(&raw.references, &raw.index, cargo_aliases);
     let mut diagnostics = raw.diagnostics;
     let mut references = Vec::new();
@@ -47,8 +48,13 @@ pub(crate) fn extract_dependencies_from_sources(
         if reference.ignored {
             continue;
         }
+        let workspace = Workspace {
+            project,
+            index: &raw.index,
+            roots: &roots,
+        };
         let mut candidates =
-            classification_candidates(reference, &raw.index, &aliases, project, |resolution| {
+            classification_candidates(reference, &workspace, &aliases, |resolution| {
                 if raw.unparsed_modules.is_empty() {
                     return;
                 }
@@ -128,7 +134,29 @@ pub(crate) fn extract_dependencies_from_sources(
 pub(crate) type BlockingDiagnosticsBySource = BTreeMap<String, BTreeSet<ExtractionDiagnostic>>;
 type AliasKey = (LogicalModule, String);
 type AliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
-type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<DependencyTarget>>;
+type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
+/// The root module of each crate that was read, by the file of the root.
+type CrateRoots = BTreeMap<String, LogicalModule>;
+
+/// What a path is resolved against.
+struct Workspace<'a> {
+    project: &'a CargoProject,
+    index: &'a BTreeMap<LogicalModule, String>,
+    roots: &'a CrateRoots,
+}
+
+/// Returns the root module of each crate that was read, by the file of the root.
+fn crate_roots(index: &BTreeMap<LogicalModule, String>) -> CrateRoots {
+    let mut roots = CrateRoots::new();
+    for (module, source) in index {
+        if module.segments.is_empty() {
+            roots
+                .entry(source.clone())
+                .or_insert_with(|| module.clone());
+        }
+    }
+    roots
+}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum AliasTarget {
@@ -145,7 +173,17 @@ impl AliasTarget {
     }
 }
 
-fn collect_cargo_aliases(references: &[RawReference], project: &CargoProject) -> CargoAliasMap {
+fn collect_cargo_aliases(
+    references: &[RawReference],
+    project: &CargoProject,
+    index: &BTreeMap<LogicalModule, String>,
+    roots: &CrateRoots,
+) -> CargoAliasMap {
+    let workspace = Workspace {
+        project,
+        index,
+        roots,
+    };
     let mut aliases = CargoAliasMap::new();
     for reference in references {
         if !matches!(reference.kind, ImportKind::Use | ImportKind::PubUse) {
@@ -154,7 +192,7 @@ fn collect_cargo_aliases(references: &[RawReference], project: &CargoProject) ->
         let Some(binding) = &reference.binding else {
             continue;
         };
-        let targets = direct_cargo_targets(reference, project);
+        let targets = direct_cargo_targets(reference, &workspace);
         if !targets.is_empty() {
             aliases
                 .entry((reference.module.clone(), binding.clone()))
@@ -167,11 +205,11 @@ fn collect_cargo_aliases(references: &[RawReference], project: &CargoProject) ->
 
 fn classification_candidates(
     reference: &RawReference,
-    index: &BTreeMap<LogicalModule, String>,
+    workspace: &Workspace<'_>,
     aliases: &AliasMap,
-    project: &CargoProject,
     mut observe_unresolved_tail: impl FnMut(&InternalResolution),
 ) -> BTreeSet<DependencyTarget> {
+    let index = workspace.index;
     let alias_candidates =
         classified_alias_candidates(reference, index, aliases, &mut observe_unresolved_tail);
     if !alias_candidates.is_empty() {
@@ -180,15 +218,37 @@ fn classification_candidates(
 
     let mut candidates = BTreeSet::new();
     for resolution in direct_internal_matches(reference, index) {
-        let resolution = follow_reexports(resolution, index, aliases);
-        if resolution.has_tail() {
-            observe_unresolved_tail(&resolution);
-        }
-        candidates.insert(DependencyTarget::Internal(resolution.source));
+        candidates.insert(internal_target(
+            resolution,
+            index,
+            aliases,
+            &mut observe_unresolved_tail,
+        ));
     }
-    candidates.extend(direct_cargo_targets(reference, project));
+    for target in direct_cargo_targets(reference, workspace) {
+        candidates.insert(match target {
+            AliasTarget::Internal(resolution) => {
+                internal_target(resolution, index, aliases, &mut observe_unresolved_tail)
+            }
+            AliasTarget::Cargo(target) => target,
+        });
+    }
 
     candidates
+}
+
+/// Returns the file that defines what `resolution` leads to, after following re-exports.
+fn internal_target(
+    resolution: InternalResolution,
+    index: &BTreeMap<LogicalModule, String>,
+    aliases: &AliasMap,
+    observe_unresolved_tail: &mut impl FnMut(&InternalResolution),
+) -> DependencyTarget {
+    let resolution = follow_reexports(resolution, index, aliases);
+    if resolution.has_tail() {
+        observe_unresolved_tail(&resolution);
+    }
+    DependencyTarget::Internal(resolution.source)
 }
 
 fn classified_alias_candidates(
@@ -202,23 +262,24 @@ fn classified_alias_candidates(
         .into_iter()
         .flatten()
         .map(|target| match target {
-            AliasTarget::Internal(target) => {
-                let resolution =
-                    follow_reexports(resolve_from_alias(reference, target, index), index, aliases);
-                if resolution.has_tail() {
-                    observe_unresolved_tail(&resolution);
-                }
-                DependencyTarget::Internal(resolution.source)
-            }
+            AliasTarget::Internal(target) => internal_target(
+                resolve_from_alias(reference, target, index),
+                index,
+                aliases,
+                &mut observe_unresolved_tail,
+            ),
             AliasTarget::Cargo(target) => target.clone(),
         })
         .collect()
 }
 
+/// Resolves a path whose first segment names a Cargo dependency. A path into another crate of the
+/// workspace leads to the module it names there, as `kernel::telemetry::emit` leads to the file
+/// of `kernel::telemetry`.
 fn direct_cargo_targets(
     reference: &RawReference,
-    project: &CargoProject,
-) -> BTreeSet<DependencyTarget> {
+    workspace: &Workspace<'_>,
+) -> BTreeSet<AliasTarget> {
     if starts_with_explicit_root(&reference.segments) {
         return BTreeSet::new();
     }
@@ -226,7 +287,8 @@ fn direct_cargo_targets(
         return BTreeSet::new();
     };
 
-    project
+    workspace
+        .project
         .dependency_targets(
             &reference.module.package,
             reference.module.dependency_scope,
@@ -234,8 +296,24 @@ fn direct_cargo_targets(
         )
         .into_iter()
         .map(|target| match target {
-            CargoDependencyTarget::Internal(target) => DependencyTarget::Internal(target),
-            CargoDependencyTarget::External(target) => DependencyTarget::External(target),
+            CargoDependencyTarget::Internal(root) => match workspace.roots.get(&root) {
+                Some(root_module) => {
+                    let base = InternalResolution {
+                        source: root,
+                        module: root_module.clone(),
+                        tail: Vec::new(),
+                    };
+                    AliasTarget::Internal(resolve_in_module(
+                        workspace.index,
+                        &base,
+                        reference.segments[1..].to_vec(),
+                    ))
+                }
+                None => AliasTarget::Cargo(DependencyTarget::Internal(root)),
+            },
+            CargoDependencyTarget::External(target) => {
+                AliasTarget::Cargo(DependencyTarget::External(target))
+            }
         })
         .collect()
 }
@@ -248,7 +326,7 @@ fn collect_aliases(
     let mut pending = VecDeque::new();
     for (binding, targets) in cargo_aliases {
         for target in targets {
-            pending.push_back((binding.clone(), AliasTarget::Cargo(target)));
+            pending.push_back((binding.clone(), target));
         }
     }
 
@@ -590,8 +668,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
-        AliasMap, CargoAliasMap, ResolutionOutcome, classified_alias_candidates, collect_aliases,
-        resolve_reference,
+        AliasMap, AliasTarget, CargoAliasMap, ResolutionOutcome, classified_alias_candidates,
+        collect_aliases, resolve_reference,
     };
     use crate::common::extraction::{
         DependencyTarget, ImportKind,
@@ -1051,7 +1129,7 @@ mod tests {
         let serde = DependencyTarget::External("serde".into());
         let cargo = CargoAliasMap::from([(
             (current.clone(), "binding".into()),
-            BTreeSet::from([serde.clone()]),
+            BTreeSet::from([AliasTarget::Cargo(serde.clone())]),
         )]);
         let index = index();
         let aliases = collect_aliases(&declarations, &index, cargo);

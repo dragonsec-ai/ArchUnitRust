@@ -68,6 +68,10 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   `Client::new` after `use crate::api::Client;` no longer leads to a module `api::new`. Dependency
   targets move to defining files, so existing rules can pass or fail differently; cycles between
   sibling files that a facade hid become visible.
+- A path into another crate of the workspace leads to the module it names there:
+  `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
+  `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow
+  that crate's own re-exports, as within one crate.
 - Code that production targets compile only for tests is left out by default: items under
   `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
   and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`

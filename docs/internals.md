@@ -61,6 +61,10 @@ crate's facade. So do a glob import, which binds no name, and an import with one
 `cfg`. The imported name stays part of the path, so `Client::new` after `use crate::api::Client;`
 cannot lead to a module `api::new`.
 
+A path whose first segment names another crate of the workspace, such as `kernel::telemetry::emit`
+with `kernel` as a path dependency, leads to the module it names in that crate,
+`kernel/src/telemetry.rs`, and follows that crate's own re-exports from there.
+
 It also reads macro and attribute input, but only where it can read it reliably. A false dependency
 fails a correct project, so a construct that cannot be read reliably is skipped:
 
