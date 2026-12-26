@@ -55,18 +55,18 @@ fn a_file_dependency_failure_states_rule_reason_patterns_and_the_written_referen
         .depend_on_files()
         .in_folder("src/database/**")
         .because("  the API reaches the database only through application services \n")
-        .with_name("*.rs");
+        .with_name("repository.rs");
 
     assert_eq!(
         failure_of(&rule),
         format!(
             r"Found 1 architecture violation:
 
-Rule:     files in folder 'src/api/**' should not depend on files in folder 'src/database/**' and with name '*.rs'
+Rule:     files in folder 'src/api/**' should not depend on files in folder 'src/database/**' or with name 'repository.rs'
 Because:  the API reaches the database only through application services
 Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
           'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
-          '*.rs' = /\A(?:[^/]*\.rs)\z/
+          'repository.rs' = /\A(?:repository\.rs)\z/
 
   1. File 'src/api/mod.rs' depends on forbidden file 'src/database/repository.rs'.
      src/api/mod.rs:2:1 -> src/database/repository.rs   use crate::database::repository::Repository

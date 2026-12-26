@@ -39,34 +39,56 @@ fn positive_mood_is_an_allowlist_for_subject_outgoing_dependencies() {
 }
 
 #[test]
-fn negated_mood_is_a_denylist_and_chained_object_selectors_use_and_semantics() {
+fn negated_mood_is_a_denylist_and_chained_object_selectors_are_alternatives() {
+    // The README and the guides promise OR: a dependency is forbidden when its target matches
+    // any one of the selectors. Two selectors once had to match the same file, so this rule
+    // passed although `api.rs` imports both files.
     let rule = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should_not()
         .depend_on_files()
         .in_folder("crates/app/source/api")
-        .with_name("model.rs");
+        .with_name("shared.rs");
 
     let violations = rule
         .check()
         .expect("fixture file-dependency rule should execute");
-    let data = violations
-        .first()
-        .and_then(Violation::as_file_dependency)
-        .expect("the forbidden model dependency should be reported");
+    let targets = violations
+        .iter()
+        .filter_map(Violation::as_file_dependency)
+        .inspect(|violation| assert!(violation.is_negated))
+        .map(|violation| violation.dependency.target_label.as_str())
+        .collect::<Vec<_>>();
 
-    assert_eq!(violations.len(), 1);
     assert_eq!(
-        data.dependency.target_label,
-        "crates/app/source/api/model.rs"
+        targets,
+        [
+            "crates/app/source/api/model.rs",
+            "crates/app/source/shared.rs"
+        ]
     );
-    assert!(data.is_negated);
     assert_eq!(rule.object_filters().len(), 2);
     assert_eq!(
         rule.object_filters()[0].target(),
         PatternTarget::PathWithoutFilename
     );
     assert_eq!(rule.object_filters()[1].target(), PatternTarget::Filename);
+}
+
+#[test]
+fn positive_mood_allows_a_dependency_that_matches_any_object_selector() {
+    let rule = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should()
+        .depend_on_files()
+        .in_path("crates/app/source/api/model.rs")
+        .in_path("crates/app/source/shared.rs");
+
+    let violations = rule
+        .check()
+        .expect("fixture file-dependency rule should execute");
+
+    assert!(violations.is_empty(), "{violations:?}");
 }
 
 #[test]

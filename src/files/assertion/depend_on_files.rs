@@ -8,9 +8,9 @@ use super::FileDependencyViolation;
 /// Judges internal dependencies from selected subject files to an object-file allowlist or denylist.
 ///
 /// A positive rule treats the object filters as an allowlist and reports subject dependencies whose
-/// targets do not match every object filter. A negated rule treats them as a denylist and reports
-/// dependencies whose targets do match every filter. Subject filters and object filters each use
-/// AND semantics.
+/// targets match none of the object filters. A negated rule treats them as a denylist and reports
+/// dependencies whose targets match any one of them. Subject filters narrow one another (AND),
+/// while object filters are alternatives (OR).
 #[must_use]
 pub fn gather_file_dependency_violations(
     edges: &[ProjectedEdge],
@@ -22,8 +22,7 @@ pub fn gather_file_dependency_violations(
         .iter()
         .filter(|edge| matches_all(&edge.source_label, subject_filters))
         .filter(|edge| {
-            let target_matches =
-                !object_filters.is_empty() && matches_all(&edge.target_label, object_filters);
+            let target_matches = matches_any(&edge.target_label, object_filters);
             target_matches == is_negated
         })
         .cloned()
@@ -34,6 +33,10 @@ pub fn gather_file_dependency_violations(
 
 fn matches_all(identifier: &str, filters: &[Filter]) -> bool {
     filters.iter().all(|filter| filter.matches(identifier))
+}
+
+fn matches_any(identifier: &str, filters: &[Filter]) -> bool {
+    filters.iter().any(|filter| filter.matches(identifier))
 }
 
 #[cfg(test)]
@@ -122,33 +125,36 @@ mod tests {
     }
 
     #[test]
-    fn object_filters_are_combined_with_and_semantics() {
-        let filters = service_filters();
-        let mut dependencies = edges();
-        dependencies.push(dependency(
-            "src/controller.rs",
-            "src/service/order_repository.rs",
-        ));
-        let only_folder = gather_file_dependency_violations(
-            &dependencies,
-            &subject_filters(),
-            &filters[..1],
-            true,
-        );
-        let folder_and_name =
-            gather_file_dependency_violations(&dependencies, &subject_filters(), &filters, true);
+    fn object_filters_are_alternatives() {
+        let factory = RegexFactory::default();
+        let targets = [
+            factory
+                .path_matcher("src/service/**")
+                .expect("fixture pattern should compile"),
+            factory
+                .filename_matcher("logger.rs")
+                .expect("fixture pattern should compile"),
+        ];
+        let target_labels = |violations: Vec<crate::violation::Violation>| {
+            violations
+                .iter()
+                .filter_map(crate::violation::Violation::as_file_dependency)
+                .map(|violation| violation.dependency.target_label.clone())
+                .collect::<Vec<_>>()
+        };
 
-        assert_eq!(only_folder.len(), 2);
-        assert_eq!(folder_and_name.len(), 1);
-        let dependency = folder_and_name[0]
-            .as_file_dependency()
-            .expect("fixture should produce file-dependency data");
+        let forbidden =
+            gather_file_dependency_violations(&edges(), &subject_filters(), &targets, true);
+        let allowed =
+            gather_file_dependency_violations(&edges(), &subject_filters(), &targets, false);
+
         assert_eq!(
-            dependency.dependency.target_label,
-            "src/service/order_service.rs"
+            target_labels(forbidden),
+            ["src/service/order_service.rs", "src/shared/logger.rs"]
         );
-        assert_eq!(filters[0].target(), PatternTarget::PathWithoutFilename);
-        assert_eq!(filters[1].target(), PatternTarget::Filename);
+        assert!(allowed.is_empty());
+        assert_eq!(targets[0].target(), PatternTarget::Path);
+        assert_eq!(targets[1].target(), PatternTarget::Filename);
     }
 
     #[test]
