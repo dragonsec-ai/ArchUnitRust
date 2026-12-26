@@ -15,11 +15,7 @@ Enforce architecture rules in Rust with ordinary Cargo tests. Catch dependency c
 database code out of your API, and check that modules follow your architecture diagram.
 When a rule fails, the test output shows the files and references responsible.
 
-🤖 **Agent native.** A failing rule tells coding agents, and people, which rule broke, why it
-exists and which line to change, so they fix the code rather than the rule. In our
-[pre-registered study](#what-our-study-found) with the TypeScript version, agents with
-architecture tests introduced no architecture violations; without any rules, 6% of their tickets
-did.
+Agent native: failing rules tell coding agents which rule broke, why, and which line to fix.
 
 [Quickstart](#-5-min-quickstart) • [Demo](#-demo) • [Use cases](#-use-cases) • [Examples](#-example-projects) • [Used By](#-used-by) • [Features](#-features) • [Agent native](#-agent-native) • [Contributing](#-contributing) • [User guide](https://dragonsec-ai.github.io/ArchUnitRust/) • [API reference](https://dragonsec-ai.github.io/ArchUnitRust/api/archunit/)
 
