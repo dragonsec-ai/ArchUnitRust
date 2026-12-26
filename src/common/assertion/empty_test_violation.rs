@@ -1,9 +1,36 @@
 use crate::common::Filter;
 
-/// A rule selected no subject and therefore judged nothing.
+/// What a rule names as the target of its dependencies, when that target matched nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EmptyTarget {
+    /// The dependency target files of a file rule: no file matches the selectors.
+    Files,
+    /// The files of a layer that a dependency policy names as a target.
+    Layer(String),
+    /// A slice that a rule names, to which no file belongs.
+    Slice {
+        /// The slice name as the rule writes it.
+        name: String,
+        /// The slices that the rule's projection finds.
+        existing: Vec<String>,
+    },
+    /// An external module pattern whose crate, the part before the first `::`, matches no crate
+    /// that the code can name as external: no dependency in a `Cargo.toml` of the workspace and
+    /// no sysroot crate such as `std`.
+    ExternalCrate {
+        /// The crates of this workspace that the pattern names instead. Dependencies on them are
+        /// dependencies on files, which external module rules never see.
+        workspace_crates: Vec<String>,
+    },
+}
+
+/// A rule selected no subject and therefore judged nothing, or a target of the rule matched
+/// nothing.
 ///
 /// Zero matches is a violation by default because a stale or misspelled selector would otherwise
-/// pass forever.
+/// pass forever. On the target side, such as `depend_on_files().in_path("src/dbb/**")`, a selector
+/// that matches nothing would make a negated rule pass without checking anything.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EmptyTestViolation {
@@ -16,6 +43,8 @@ pub struct EmptyTestViolation {
     /// Whether a subject needs to match only one of the selectors, as with the patterns that
     /// define one layer. Otherwise each selector narrows the selection of the one before.
     pub alternative_selectors: bool,
+    /// The target that matched nothing, or `None` when the rule's subjects did.
+    pub target: Option<EmptyTarget>,
 }
 
 impl EmptyTestViolation {
@@ -37,6 +66,26 @@ impl EmptyTestViolation {
             selectors: selectors.into_iter().collect(),
             is_negated,
             alternative_selectors: false,
+            target: None,
+        }
+    }
+
+    /// Records a target of the rule that matched nothing, with the selectors that define it.
+    #[must_use]
+    pub fn for_target(
+        target: EmptyTarget,
+        selectors: impl IntoIterator<Item = Filter>,
+        is_negated: bool,
+    ) -> Self {
+        let subject = match &target {
+            EmptyTarget::Files => "dependency target files".to_owned(),
+            EmptyTarget::Layer(name) => format!("target layer '{name}'"),
+            EmptyTarget::Slice { name, .. } => format!("slice '{name}'"),
+            EmptyTarget::ExternalCrate { .. } => "external module target".to_owned(),
+        };
+        Self {
+            target: Some(target),
+            ..Self::new_with_mood(subject, selectors, is_negated)
         }
     }
 
@@ -50,7 +99,7 @@ impl EmptyTestViolation {
 
 #[cfg(test)]
 mod tests {
-    use super::EmptyTestViolation;
+    use super::{EmptyTarget, EmptyTestViolation};
     use crate::common::RegexFactory;
 
     #[test]
@@ -105,6 +154,21 @@ mod tests {
         let violation = EmptyTestViolation::new_with_mood("files", [], true);
 
         assert!(violation.is_negated);
+    }
+
+    #[test]
+    fn records_a_target_that_matched_nothing() {
+        let selector = RegexFactory::default()
+            .path_matcher("src/dbb/**")
+            .expect("fixture glob should compile");
+
+        let files = EmptyTestViolation::for_target(EmptyTarget::Files, [selector], true);
+        let subjects = EmptyTestViolation::new("files", []);
+
+        assert_eq!(files.target, Some(EmptyTarget::Files));
+        assert_eq!(files.subject, "dependency target files");
+        assert!(files.is_negated);
+        assert_eq!(subjects.target, None);
     }
 
     #[test]

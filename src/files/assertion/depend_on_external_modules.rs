@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::{
     common::{Filter, ProjectedEdge},
     violation::Violation,
@@ -5,10 +7,14 @@ use crate::{
 
 use super::ExternalModuleDependencyViolation;
 
-/// Judges external dependencies from selected files against a crate allowlist or denylist.
+/// Judges external dependencies from selected files against an allowlist or denylist of external
+/// modules.
 ///
 /// Subject filters use AND semantics. Repeated external-module filters use OR semantics: matching
-/// any configured crate pattern places the target in the allowlist or denylist.
+/// any configured pattern places a reference in the allowlist or denylist. Each reference is
+/// judged by the path it names in its crate, such as `std::fs::read_to_string`, or by the crate
+/// name when it has none, so a pattern can name a crate (`std`) or a module below it (`std::fs`).
+/// A violation keeps only the references that fail the rule.
 #[must_use]
 pub fn gather_external_module_dependency_violations(
     edges: &[ProjectedEdge],
@@ -19,9 +25,7 @@ pub fn gather_external_module_dependency_violations(
     edges
         .iter()
         .filter(|edge| matches_all(&edge.source_label, subject_filters))
-        .filter(|edge| matches_any(&edge.target_label, module_filters) == is_negated)
-        .cloned()
-        .map(|edge| ExternalModuleDependencyViolation::new(edge, is_negated))
+        .filter_map(|edge| failing_references(edge, module_filters, is_negated))
         .map(Violation::from)
         .collect()
 }
@@ -30,14 +34,72 @@ fn matches_all(identifier: &str, filters: &[Filter]) -> bool {
     filters.iter().all(|filter| filter.matches(identifier))
 }
 
-fn matches_any(identifier: &str, filters: &[Filter]) -> bool {
-    filters.iter().any(|filter| filter.matches(identifier))
+/// Returns the violation for the references of one dependency that fail the rule, if any do.
+fn failing_references(
+    edge: &ProjectedEdge,
+    filters: &[Filter],
+    is_negated: bool,
+) -> Option<ExternalModuleDependencyViolation> {
+    let mut forbidden_modules = BTreeSet::new();
+    let mut fails = |path: &str| match matched_module(path, filters) {
+        Some(module) if is_negated => {
+            forbidden_modules.insert(module);
+            true
+        }
+        Some(_) => false,
+        None => !is_negated,
+    };
+    let mut cumulated_edges = Vec::new();
+    for raw in &edge.cumulated_edges {
+        if raw.locations.is_empty() {
+            if fails(&raw.target) {
+                cumulated_edges.push(raw.clone());
+            }
+            continue;
+        }
+        let locations = raw
+            .locations
+            .iter()
+            .filter(|location| fails(location.external_path.as_deref().unwrap_or(&raw.target)))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !locations.is_empty() {
+            let mut failing = raw.clone();
+            failing.locations = locations;
+            cumulated_edges.push(failing);
+        }
+    }
+    if cumulated_edges.is_empty() {
+        return None;
+    }
+
+    let dependency = ProjectedEdge::new(
+        edge.source_label.clone(),
+        edge.target_label.clone(),
+        cumulated_edges,
+    );
+    Some(
+        ExternalModuleDependencyViolation::new(dependency, is_negated)
+            .with_forbidden_modules(forbidden_modules),
+    )
+}
+
+/// Returns the shortest part of a path into a crate that a filter matches, such as `std::fs` for
+/// `std::fs::read_to_string` and the pattern `std::fs`, or `None` when no filter matches the path.
+fn matched_module(path: &str, filters: &[Filter]) -> Option<String> {
+    if !filters.iter().any(|filter| filter.matches(path)) {
+        return None;
+    }
+    let segments = path.split("::").collect::<Vec<_>>();
+    (1..=segments.len())
+        .map(|length| segments[..length].join("::"))
+        .find(|module| filters.iter().any(|filter| filter.matches(module)))
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        common::{Edge, ImportKind, ProjectedEdge, RegexFactory},
+        common::{DependencyLocation, Edge, ImportKind, ProjectedEdge, RegexFactory},
         violation::ViolationKind,
     };
 
@@ -71,12 +133,136 @@ mod tests {
     fn allowed_modules() -> Vec<crate::common::Filter> {
         vec![
             RegexFactory::default()
-                .path_matcher("std")
+                .module_path_matcher("std")
                 .expect("fixture pattern should compile"),
             RegexFactory::default()
-                .path_matcher("wire_*")
+                .module_path_matcher("wire_*")
                 .expect("fixture pattern should compile"),
         ]
+    }
+
+    fn modules(patterns: &[&str]) -> Vec<crate::common::Filter> {
+        patterns
+            .iter()
+            .map(|pattern| {
+                RegexFactory::default()
+                    .module_path_matcher(*pattern)
+                    .expect("fixture pattern should compile")
+            })
+            .collect()
+    }
+
+    /// One file's dependency on `std` through `use std::fs;` at line 1, `fs::read_to_string` at
+    /// line 4 and `std::collections::HashMap` at line 6.
+    fn std_dependency() -> ProjectedEdge {
+        let location = |line, written: &str, path: &str| {
+            DependencyLocation::new(line, 5, ImportKind::PathReference, written)
+                .with_external_path(path)
+        };
+        let raw = Edge::new("src/domain.rs", "std", true, [ImportKind::PathReference])
+            .with_locations([
+                location(1, "use std::fs", "std::fs"),
+                location(4, "fs::read_to_string", "std::fs::read_to_string"),
+                location(6, "std::collections::HashMap", "std::collections::HashMap"),
+            ]);
+        ProjectedEdge::new("src/domain.rs", "std", [raw])
+    }
+
+    fn reported_lines(violations: &[crate::violation::Violation]) -> Vec<usize> {
+        violations
+            .iter()
+            .filter_map(crate::violation::Violation::as_external_module_dependency)
+            .flat_map(|data| &data.dependency.cumulated_edges)
+            .flat_map(|edge| &edge.locations)
+            .map(|location| location.line)
+            .collect()
+    }
+
+    #[test]
+    fn a_denied_module_below_the_crate_reports_only_the_references_into_it() {
+        let violations = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &modules(&["std::fs"]),
+            true,
+        );
+
+        assert_eq!(reported_lines(&violations), [1, 4]);
+        let data = violations[0]
+            .as_external_module_dependency()
+            .expect("an external module violation");
+        assert_eq!(data.forbidden_modules, ["std::fs"]);
+        assert_eq!(data.dependency.target_label, "std");
+    }
+
+    #[test]
+    fn an_allowed_module_below_the_crate_reports_the_other_references() {
+        let violations = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &modules(&["std::collections"]),
+            false,
+        );
+
+        assert_eq!(reported_lines(&violations), [1, 4]);
+        assert!(
+            violations[0]
+                .as_external_module_dependency()
+                .is_some_and(|data| data.forbidden_modules.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_crate_pattern_matches_every_path_into_the_crate_and_exclusions_apply_below_it() {
+        let whole_crate = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &modules(&["std"]),
+            true,
+        );
+        let excluded = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &[RegexFactory::default()
+                .module_path_matcher(crate::common::pattern("std").except("std::collections"))
+                .expect("fixture pattern should compile")],
+            true,
+        );
+        let glob = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &modules(&["std::*"]),
+            true,
+        );
+
+        assert_eq!(reported_lines(&whole_crate), [1, 4, 6]);
+        assert_eq!(
+            whole_crate[0]
+                .as_external_module_dependency()
+                .map(|data| data.forbidden_modules.clone()),
+            Some(vec!["std".to_owned()])
+        );
+        assert_eq!(reported_lines(&excluded), [1, 4]);
+        assert_eq!(reported_lines(&glob), [1, 4, 6]);
+        assert_eq!(
+            glob[0]
+                .as_external_module_dependency()
+                .map(|data| data.forbidden_modules.clone()),
+            Some(vec!["std::collections".to_owned(), "std::fs".to_owned()])
+        );
+    }
+
+    #[test]
+    fn leading_and_trailing_path_separators_are_dropped() {
+        for pattern in ["::std::fs", "std::fs::"] {
+            let violations = gather_external_module_dependency_violations(
+                &[std_dependency()],
+                &[],
+                &modules(&[pattern]),
+                true,
+            );
+            assert_eq!(reported_lines(&violations), [1, 4], "{pattern}");
+        }
     }
 
     #[test]

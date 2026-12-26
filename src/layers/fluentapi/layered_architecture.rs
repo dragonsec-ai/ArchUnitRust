@@ -5,9 +5,9 @@ use crate::common::fluentapi::{RuleRationale, filter_phrase, list_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, PatternError, ProjectLocator, RuleDescription, UserError,
-        extract_graph_with_options, gather_empty_test_violations, locate_project_from,
-        per_internal_edge, project_edges, project_to_nodes,
+        ArchUnitError, CheckOptions, EmptyTarget, EmptyTestViolation, PatternError, ProjectLocator,
+        RuleDescription, UserError, extract_graph_with_options, gather_empty_test_violations,
+        locate_project_from, per_internal_edge, project_edges, project_to_nodes,
     },
     layers::{LayerDefinition, assertion::find_layer, gather_layer_dependency_violations},
     violation::Violation,
@@ -249,6 +249,18 @@ impl LayeredArchitecture {
             .collect()
     }
 
+    /// Returns the layers that policies name as targets and that have no policy of their own.
+    fn policy_target_only_layers(&self) -> BTreeSet<&str> {
+        let sources = self.policy_source_layers();
+        self.allowed_dependencies
+            .values()
+            .chain(self.forbidden_dependencies.values())
+            .flatten()
+            .map(String::as_str)
+            .filter(|name| !sources.contains(name))
+            .collect()
+    }
+
     /// Phrases every policy in layer declaration order, such as `'ui' may not depend on 'db'`.
     fn policy_phrases(&self) -> Vec<String> {
         let mut phrases = Vec::new();
@@ -337,6 +349,29 @@ impl Checkable for LayeredArchitecture {
                         .into_iter()
                         .map(|violation| Violation::from(violation.with_alternative_selectors())),
                     );
+                }
+            }
+
+            // A target layer that selects no file makes a policy against it pass silently.
+            if !options.allows_empty_tests() {
+                for target_layer in self.policy_target_only_layers() {
+                    let selects_files = nodes.iter().any(|node| {
+                        find_layer(&node.label, &self.layer_definitions)
+                            .is_some_and(|layer| layer.name == target_layer)
+                    });
+                    if let Some(definition) = self
+                        .layer_definitions
+                        .iter()
+                        .find(|definition| definition.name == target_layer)
+                        .filter(|_| !selects_files)
+                    {
+                        let empty = EmptyTestViolation::for_target(
+                            EmptyTarget::Layer(target_layer.to_owned()),
+                            definition.filters.iter().cloned(),
+                            false,
+                        );
+                        violations.push(Violation::from(empty.with_alternative_selectors()));
+                    }
                 }
             }
 

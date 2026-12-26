@@ -42,7 +42,12 @@ four policies:
 3. Every `src/**` implementation file except `src/lib.rs` is forbidden from depending on
    `src/lib.rs`.
 4. The top-level aggregation files and each architectural unit are independently cycle-free after
-   structural `ImportKind::Mod` and `ImportKind::PubUse` evidence is excluded.
+   structural `ImportKind::Mod` and `ImportKind::PubUse` evidence is excluded. The files of each
+   domain's `fluentapi` module are left out of these scopes. Since 1.0 follows `pub use`
+   re-exports to the file that defines a name, the fluent typestate shows as cycles between a
+   builder and the stage it creates, which keeps the builder. Instead, no file of a domain other
+   than its facade may depend on its fluent API, so the fluent API cannot join a cycle with the
+   rest of the domain.
 
 Scopes use `src/common**` and `src/{domain}**` so a Rust 2018 module facade such as `src/files.rs`
 and its `src/files/**` descendants form one unit. The top-level `src/*.rs` scope covers facade and

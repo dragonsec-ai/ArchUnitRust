@@ -26,8 +26,10 @@ File selectors inspect one of four views:
 | `in_path("crates/api/**")` | complete normalized source path |
 | `in_file("src/order[legacy].rs")` | one exact normalized path; metacharacters are literal |
 
-`for_types_matching` inspects an unqualified Rust type name. External `matching` inspects a
-Cargo-visible crate name.
+`for_types_matching` inspects an unqualified Rust type name. External `matching` inspects the
+path that a reference names in an external crate, starting with the Cargo-visible crate name, such
+as `std::fs::read_to_string`. There a glob also matches every path below the one it names, so
+`std::fs` matches that path.
 
 ## Globs
 
@@ -41,8 +43,14 @@ Plain string selectors are case-sensitive globs matched against the complete can
 | `[abc]`, `[a-z]` | one character from a class or range |
 | `[!0-9]` | one character outside the class |
 
-Backslashes in glob input are normalized as path separators. Because matching is anchored, use
-`**` deliberately when a prefix or suffix is unconstrained.
+Backslashes in glob input are normalized as path separators, and `.` segments such as a leading
+`./` are dropped. Because matching is anchored, use `**` deliberately when a prefix or suffix is
+unconstrained. A path selector that ends with `/` names a directory: `in_path("src/db/")` matches
+what `in_path("src/db/**")` matches. A path selector that ends with `/**` also matches the module
+file next to the directory, because since Rust 2018 `src/db.rs` is the file of the module whose
+other files are in `src/db/`: `in_path("src/db/**")` compiles to
+`\A(?:src/db(?:/.*)?|src/db\.rs)\z`. Folder and name selectors are not changed by this. Braces are no glob syntax, so `src/{db,cache}/**` is rejected
+with a message instead of matching nothing; write one selector for each alternative.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};

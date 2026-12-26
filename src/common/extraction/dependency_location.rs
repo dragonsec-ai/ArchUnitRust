@@ -16,6 +16,10 @@ pub struct DependencyLocation {
     /// The dependency as written in source, such as `pub(crate) use tokio::sync::*` or
     /// `crate::db::query`, so that a text search finds it.
     pub written: String,
+    /// For a dependency on an external crate, the path it names there, from the crate's
+    /// Cargo-visible name on, such as `std::fs::read_to_string` for `fs::read_to_string` after
+    /// `use std::fs;`. External module rules match their patterns against it.
+    pub external_path: Option<String>,
 }
 
 impl DependencyLocation {
@@ -27,7 +31,15 @@ impl DependencyLocation {
             column,
             kind,
             written: written.into(),
+            external_path: None,
         }
+    }
+
+    /// Returns this location with the path it names in an external crate, such as `std::fs`.
+    #[must_use]
+    pub fn with_external_path(mut self, path: impl Into<String>) -> Self {
+        self.external_path = Some(path.into());
+        self
     }
 }
 

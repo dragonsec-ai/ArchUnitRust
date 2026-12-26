@@ -57,7 +57,8 @@ impl Pattern {
     ///
     /// The supported wildcards are `*`, `**`, `?`, character classes such as `[abc]` and `[a-z]`,
     /// and negated character classes such as `[!0-9]`. Backslashes are path separators rather than
-    /// escapes so one glob behaves the same on every host OS.
+    /// escapes so one glob behaves the same on every host OS, and `.` segments such as a leading
+    /// `./` are dropped. Braces are rejected: `{a,b}` is no glob syntax here.
     pub fn glob(glob: impl AsRef<str>) -> Result<Self, PatternError> {
         Self::glob_with(glob, PatternOptions::default())
     }
@@ -65,14 +66,62 @@ impl Pattern {
     /// Compiles a glob with explicit options.
     pub fn glob_with(glob: impl AsRef<str>, options: PatternOptions) -> Result<Self, PatternError> {
         let source = glob.as_ref();
-        let normalized = normalize_separators(source);
-        if normalized.is_empty() {
-            return Err(PatternError::new(source, "glob is empty"));
-        }
-
+        let normalized = normalized_glob(source)?;
         let body =
             glob_to_regex(&normalized).map_err(|message| PatternError::new(source, message))?;
         Self::compile(source, PatternSyntax::Glob, &body, options)
+    }
+
+    /// Compiles a glob that matches complete source paths, as `in_path` does.
+    ///
+    /// A trailing `/` names a directory, so `src/db/` matches what `src/db/**` matches instead of
+    /// nothing. A glob for everything below a directory also matches the module file next to the
+    /// directory, so `src/db/**` matches `src/db.rs`: since Rust 2018, `src/db.rs` is the file of
+    /// the module whose other files are in `src/db/`.
+    pub(crate) fn path_glob_with(
+        glob: impl AsRef<str>,
+        options: PatternOptions,
+    ) -> Result<Self, PatternError> {
+        let source = glob.as_ref();
+        let mut normalized = normalized_glob(source)?;
+        if names_directory(source) && normalized != "/" && !normalized.ends_with("**") {
+            normalized.push_str("/**");
+        }
+        let mut body =
+            glob_to_regex(&normalized).map_err(|message| PatternError::new(source, message))?;
+        if let Some(directory) = normalized.strip_suffix("/**") {
+            if !directory.is_empty() && !directory.ends_with('/') {
+                let module_file = glob_to_regex(&format!("{directory}.rs"))
+                    .map_err(|message| PatternError::new(source, message))?;
+                body = format!("{body}|{module_file}");
+            }
+        }
+        Self::compile(source, PatternSyntax::Glob, &body, options)
+    }
+
+    /// Compiles a glob that matches paths into a crate, as `depend_on_external_modules` does.
+    ///
+    /// The glob matches the path it names and every path below it, so `std::fs` matches
+    /// `std::fs::read_to_string` and `std` matches every path into `std`. A leading or trailing
+    /// `::` is dropped, so `::std::fs` and `std::fs::` match what `std::fs` matches.
+    pub(crate) fn module_glob_with(
+        glob: impl AsRef<str>,
+        options: PatternOptions,
+    ) -> Result<Self, PatternError> {
+        let source = glob.as_ref();
+        let path = source.trim();
+        let path = path.strip_prefix("::").unwrap_or(path);
+        let path = path.strip_suffix("::").unwrap_or(path);
+        let normalized =
+            normalized_glob(path).map_err(|error| PatternError::new(source, error.message()))?;
+        let body =
+            glob_to_regex(&normalized).map_err(|message| PatternError::new(source, message))?;
+        Self::compile(
+            source,
+            PatternSyntax::Glob,
+            &format!("{body}(?:::.*)?"),
+            options,
+        )
     }
 
     /// Compiles a regular expression with complete-candidate matching.
@@ -234,6 +283,26 @@ impl fmt::Display for PatternError {
 
 impl Error for PatternError {}
 
+/// Normalizes a glob's separators and rejects braces, which users write for alternatives.
+fn normalized_glob(source: &str) -> Result<String, PatternError> {
+    if source.contains(['{', '}']) {
+        return Err(PatternError::new(
+            source,
+            "braces are not glob syntax here; write each alternative as its own pattern",
+        ));
+    }
+    let normalized = normalize_separators(source);
+    if normalized.is_empty() {
+        return Err(PatternError::new(source, "glob is empty"));
+    }
+    Ok(normalized)
+}
+
+/// Returns whether a pattern ends with a separator, as `src/db/` does.
+fn names_directory(source: &str) -> bool {
+    source.trim().ends_with(['/', '\\'])
+}
+
 fn normalize_separators(value: &str) -> String {
     let replaced = value.trim().replace('\\', "/");
     if replaced == "/" {
@@ -243,7 +312,7 @@ fn normalize_separators(value: &str) -> String {
     let leading = replaced.starts_with('/');
     let normalized = replaced
         .split('/')
-        .filter(|segment| !segment.is_empty())
+        .filter(|segment| !segment.is_empty() && *segment != ".")
         .collect::<Vec<_>>()
         .join("/");
 
@@ -498,6 +567,55 @@ mod tests {
             pattern.replace("tests/application/service.rs", "$1"),
             "tests/application/service.rs"
         );
+    }
+
+    #[test]
+    fn drops_dot_segments_and_rejects_braces() {
+        let dotted = Pattern::glob("./src/./db/**").expect("fixture glob should compile");
+        let literal = Pattern::literal(r".\src\db.rs").expect("fixture literal should compile");
+        let braces = Pattern::glob("src/{db,cache}/**").expect_err("braces should be rejected");
+
+        assert!(dotted.matches("src/db/pool.rs"));
+        assert_eq!(dotted.source(), "./src/./db/**");
+        assert!(literal.matches("src/db.rs"));
+        assert_eq!(braces.pattern(), "src/{db,cache}/**");
+        assert!(braces.message().contains("each alternative"));
+    }
+
+    #[test]
+    fn a_path_glob_for_a_directory_also_matches_its_module_file() {
+        let directory = Pattern::path_glob_with("src/database/**", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let wildcard = Pattern::path_glob_with("src/*/**", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let plain = Pattern::glob("src/database/**").expect("fixture glob should compile");
+
+        assert!(directory.matches("src/database.rs"));
+        assert!(directory.matches("src/database/pool.rs"));
+        assert!(!directory.matches("src/database_admin.rs"));
+        assert!(wildcard.matches("src/api.rs"));
+        assert!(!plain.matches("src/database.rs"));
+        assert_eq!(
+            directory.display_regex(),
+            r"\A(?:src/database(?:/.*)?|src/database\.rs)\z"
+        );
+    }
+
+    #[test]
+    fn a_path_glob_with_a_trailing_separator_names_a_directory() {
+        let directory = Pattern::path_glob_with("src/db/", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let windows = Pattern::path_glob_with(r"src\db\", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let plain = Pattern::glob("src/db/").expect("fixture glob should compile");
+
+        for pattern in [&directory, &windows] {
+            assert!(pattern.matches("src/db/pool.rs"));
+            assert!(pattern.matches("src/db"));
+        }
+        assert_eq!(directory.source(), "src/db/");
+        assert!(plain.matches("src/db"));
+        assert!(!plain.matches("src/db/pool.rs"));
     }
 
     #[test]

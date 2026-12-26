@@ -66,7 +66,8 @@ fn api_does_not_reach_database() {
 ```
 
 `because` is optional. It says why the rule exists, and the reason is printed with every failure
-of the rule.
+of the rule. A path pattern that ends in `/**` also covers the module file next to the directory,
+so `src/database/**` covers `src/database.rs` as well as everything in `src/database/`.
 
 ### Run locally and in CI
 
@@ -77,8 +78,11 @@ cargo test --test architecture
 ```
 
 Cargo also runs this test as part of the full suite. ArchUnitRust discovers the containing
-Cargo package or workspace and checks production targets. If the source selector matches no files,
-the test fails, so a renamed directory cannot silently disable the rule.
+Cargo package or workspace and checks production code: the production targets, without the code
+they compile only for tests, such as `#[cfg(test)] mod tests`. A unit test may import what the
+production code must not. `CheckOptions::with_test_sources(true)` checks test code too. If the
+source selector matches no files, the test fails, so a renamed directory cannot silently disable
+the rule.
 
 To run the tests for every member of a Cargo workspace, use this command in CI.
 
@@ -186,8 +190,9 @@ definitions overlap, the first declared layer wins. Dependencies within one laye
 with either endpoint outside every declared layer are ignored.
 
 `may_not_depend_on_layers(&[...])` adds a blocklist. Blocklists are evaluated before allowlists, so
-one file edge produces at most one layer violation even when both policies reject it. Source layers
-used by a policy receive the same strict empty-selection guard as file rules.
+one file edge produces at most one layer violation even when both policies reject it. Every layer
+that a policy names, as source or as target, receives the same strict empty-selection guard as file
+rules.
 
 <a id="more-file-conditions"></a>
 
@@ -215,6 +220,9 @@ let manageable_files = project_files().in_path("src/**").should().adhere_to(
 
 let _: [&dyn Checkable; 3] = [&services, &approved_crates, &manageable_files];
 ```
+
+An external module pattern can also name a module below a crate: `matching("std::fs")` covers
+`std::fs::read_to_string`, also where the code writes `fs::read_to_string` after `use std::fs;`.
 
 `FileInfo` exposes the normalized workspace-relative path, filename without extension, extension,
 containing directory, source text, and non-blank line count. Stored predicates are
@@ -394,7 +402,8 @@ Suffix projections remove the Rust filename extension and choose the longest mat
 Internal self-edges and dependencies inside one slice are omitted. External Cargo dependencies keep
 their crate name as the target slice, so a rule can explicitly forbid `("api", "tokio")`. A slice
 definition that selects no internal files produces the universal empty-test violation unless
-`CheckOptions::with_allow_empty_tests(true)` is set.
+`CheckOptions::with_allow_empty_tests(true)` is set, and so does a slice name in
+`contain_dependency` that no file belongs to (or, for the target, no external crate has).
 
 PlantUML component diagrams can act as a dependency allowlist. The supported subset is intentionally
 line-based: `component [Name]`, `[A] -> [B]`, `[A] --> [B]`, apostrophe or `//` comments, and
@@ -551,7 +560,10 @@ globs: `*` stays within one path segment, while `**` crosses separators. Builder
 return values, so clone a partial builder when several rules share a scope.
 
 Every check is strict about stale selectors. A scope that selects no files returns an
-`EmptyTestViolation` instead of silently passing. Make an intentionally optional scope explicit:
+`EmptyTestViolation` instead of silently passing. The same holds for the other side of a rule: a
+dependency target selector, a target layer, a slice name or an external crate that matches nothing
+fails with an empty target, because `should_not().depend_on_files().in_path("src/dbb/**")` would
+otherwise pass without checking anything. Make an intentionally optional scope explicit:
 
 ```rust,no_run
 use archunit::{CheckOptions, assert_passes, project_files};
@@ -789,9 +801,12 @@ branches of `cfg_if!`, are read, and so is each file that `cfg` can pick for a m
 the files of `#[cfg_attr(..., path = "...")]`. When a module has one file per `cfg`, paths to the
 module lead to the first of them. A file that no `mod` declaration reaches, such as one declared
 by a `macro_rules!` macro, is read as the module its location names and reported with an
-`unreached-file` diagnostic. A path into another crate of the workspace leads to that crate's root
-file rather than to the module it names. A file that fails to parse produces a diagnostic and is
-skipped. See
+`unreached-file` diagnostic. A path into another crate of the workspace leads to the module it
+names there, and a path through `pub use` re-exports of the same crate depends on the module it
+names and on the file that defines the name. A re-export of another crate's name, a glob
+re-export, and a re-export with one target per `cfg` keep only the dependency on the re-exporting
+file. A file that fails to parse produces
+a diagnostic and is skipped. See
 [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
 
 ### Executable self-architecture
@@ -804,9 +819,10 @@ outward-only facade, while each top-level internal module owns the imports used 
 implementation.
 
 Rust module ownership creates structural edges that other languages do not have: a parent declares
-`mod child` and often `pub use`s the child's API. A child importing a sibling through its private
-parent facade is not an executable dependency cycle. Cycle rules can make that distinction without
-discarding parallel evidence:
+`mod child` and often `pub use`s the child's API. A child that uses its parent's types is not an
+executable dependency cycle. Cycle rules therefore
+ignore `mod` declarations and `pub use` re-exports by default, and the `Rule:` line says so. Count
+them again when the policy is about module structure:
 
 ```rust,no_run
 use archunit::{ImportKind, assert_passes, project_files};
@@ -815,7 +831,7 @@ let rule = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
-    .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
+    .including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
 
 assert_passes!(rule);
 ```
@@ -834,8 +850,8 @@ integration tests. For a rule that checks a specific crate or workspace, pass it
 manifest to `project_files_in(path)`. [Running a rule](https://dragonsec-ai.github.io/ArchUnitRust/running.html)
 
 **Why does a rule fail after I rename a folder?** A selector that matches no files produces an
-`EmptyTestViolation`. Update the path or opt into empty matches for that specific rule if the folder
-is optional. [Fluent API grammar](#fluent-api-grammar)
+`EmptyTestViolation`, on the subject side and on the target side of the rule. Update the path or
+opt into empty matches for that specific rule if the folder is optional. [Fluent API grammar](#fluent-api-grammar)
 
 **How do I exclude generated files?** Attach an exclusion to the selector for the generated
 directory or filename. Other rules can still check those files. [Pattern exclusions](#pattern-exclusions)

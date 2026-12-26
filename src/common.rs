@@ -6,7 +6,7 @@ pub(crate) mod logging;
 pub(crate) mod matching;
 pub(crate) mod projection;
 
-pub use assertion::{EmptyTestViolation, gather_empty_test_violations};
+pub use assertion::{EmptyTarget, EmptyTestViolation, gather_empty_test_violations};
 pub use error::{ArchUnitError, TechnicalError, UserError};
 pub use extraction::{
     CargoProject, CargoTarget, CargoTargetKind, DEFAULT_EXCLUDED_DIRECTORIES, DependencyExtraction,

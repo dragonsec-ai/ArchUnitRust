@@ -66,14 +66,14 @@ pub fn extract_graph(
 ///
 /// [`CheckOptions::uses_fresh_graph`] bypasses the shared cache for this check.
 /// [`CheckOptions::clears_cache`] empties it for the entire process before extraction.
-/// Test, example, and benchmark target selection is mapped from
-/// [`CheckOptions::includes_test_sources`]. The supplied project retains its discovered metadata
+/// Test, example, and benchmark targets, and the code that production targets compile only for
+/// tests, are read when [`CheckOptions::includes_test_sources`] is set. The supplied project retains its discovered metadata
 /// and source exclusions. Rediscover it to observe changes to those inputs.
 pub fn extract_graph_with_options(
     project: &CargoProject,
     options: &CheckOptions,
 ) -> Result<GraphExtraction, ArchUnitError> {
-    let source_options = SourceOptions::new().with_dev_targets(options.includes_test_sources());
+    let source_options = options.source_options();
     let logger = CheckLogger::new(options.logging());
     logger.validate()?;
     if options.clears_cache() {

@@ -1,9 +1,9 @@
-use crate::common::LoggingOptions;
+use crate::common::{LoggingOptions, SourceOptions};
 
 /// Options that control how one terminal architecture check runs.
 ///
 /// The default is deliberately defensive and quiet: empty selections fail, logging is disabled,
-/// an existing graph cache may be reused, and test-only source targets are excluded. Builders
+/// an existing graph cache may be reused, and test code is excluded. Builders
 /// consume and return the bag so a configured value can be cloned and branched without mutation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -82,17 +82,30 @@ impl CheckOptions {
         self
     }
 
-    /// Returns whether Cargo test, example, and benchmark targets participate in analysis.
+    /// Returns whether test code participates in analysis: Cargo test, example, and benchmark
+    /// targets, and the code that production targets compile only for tests.
     #[must_use]
     pub const fn includes_test_sources(&self) -> bool {
         self.include_test_sources
     }
 
-    /// Controls whether Cargo test, example, and benchmark targets participate in analysis.
+    /// Controls whether test code participates in analysis: Cargo test, example, and benchmark
+    /// targets, and the code that production targets compile only for tests, such as
+    /// `#[cfg(test)] mod tests` with its file and functions marked `#[test]`.
+    ///
+    /// Both are left out by default, so a rule about production code does not fail because a
+    /// test imports what the production code must not.
     #[must_use]
     pub const fn with_test_sources(mut self, include: bool) -> Self {
         self.include_test_sources = include;
         self
+    }
+
+    /// Returns the source selection of this check.
+    pub(crate) const fn source_options(&self) -> SourceOptions {
+        SourceOptions::new()
+            .with_dev_targets(self.include_test_sources)
+            .with_test_code(self.include_test_sources)
     }
 }
 

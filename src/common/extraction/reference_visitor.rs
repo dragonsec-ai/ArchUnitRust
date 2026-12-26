@@ -2,8 +2,8 @@ use std::mem;
 
 use proc_macro2::{Delimiter, Ident, Spacing, Span, TokenStream, TokenTree};
 use syn::{
-    Attribute, Block, Expr, File, Item, ItemExternCrate, ItemMacro, ItemUse, Macro, Meta, Path,
-    Stmt, Token, Type, Visibility,
+    Arm, Attribute, Block, Expr, Field, File, ImplItem, Item, ItemExternCrate, ItemMacro, ItemUse,
+    Local, Macro, Meta, Path, Stmt, StmtMacro, Token, TraitItem, Type, Variant, Visibility,
     parse::{ParseStream, Parser},
     punctuated::Punctuated,
     spanned::Spanned,
@@ -14,6 +14,9 @@ use super::{
     ImportKind,
     dependency::ReferenceOrigin,
     ignore_directive::DeclarationSpan,
+    test_code::{
+        TestCode, impl_item_attributes, is_test_only, item_attributes, trait_item_attributes,
+    },
     use_tree::{FlattenedUse, flatten_use_tree},
 };
 
@@ -75,11 +78,17 @@ pub(crate) struct VisitedReference {
 }
 
 /// Returns the references in a module-level item written where `origin` says: in the file itself
-/// or in the input of a macro call that declares modules.
-pub(crate) fn references_in_item(item: &Item, origin: ReferenceOrigin) -> Vec<VisitedReference> {
+/// or in the input of a macro call that declares modules. With [`TestCode::Skip`], nested items,
+/// fields, variants, statements and match arms that compile only for tests are left out.
+pub(crate) fn references_in_item(
+    item: &Item,
+    origin: ReferenceOrigin,
+    test_code: TestCode,
+) -> Vec<VisitedReference> {
     let mut visitor = ReferenceVisitor {
         origin,
         module_level: matches!(item, Item::Macro(_)),
+        test_code,
         ..ReferenceVisitor::default()
     };
     visitor.visit_item(item);
@@ -206,6 +215,16 @@ struct ReferenceVisitor {
     /// Whether the macro or import being read is declared at module level, as the imports in a
     /// module-level `cfg_if!` are. Such imports bind names in the module.
     module_level: bool,
+    /// Whether the code that compiles only for tests is read.
+    test_code: TestCode,
+}
+
+impl ReferenceVisitor {
+    /// Returns whether these attributes leave out what they are attached to, as test code that
+    /// is not read.
+    fn skips(&self, attributes: &[Attribute]) -> bool {
+        self.test_code == TestCode::Skip && is_test_only(attributes)
+    }
 }
 
 impl ReferenceVisitor {
@@ -892,6 +911,54 @@ fn is_keyword(word: &str) -> bool {
 }
 
 impl<'ast> Visit<'ast> for ReferenceVisitor {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !self.skips(item_attributes(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if !self.skips(impl_item_attributes(item)) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if !self.skips(trait_item_attributes(item)) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_field(&mut self, field: &'ast Field) {
+        if !self.skips(&field.attrs) {
+            visit::visit_field(self, field);
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast Variant) {
+        if !self.skips(&variant.attrs) {
+            visit::visit_variant(self, variant);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast Local) {
+        if !self.skips(&local.attrs) {
+            visit::visit_local(self, local);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, statement: &'ast StmtMacro) {
+        if !self.skips(&statement.attrs) {
+            visit::visit_stmt_macro(self, statement);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast Arm) {
+        if !self.skips(&arm.attrs) {
+            visit::visit_arm(self, arm);
+        }
+    }
+
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         for attribute in &item.attrs {
             self.visit_attribute(attribute);
@@ -963,8 +1030,66 @@ mod tests {
     use super::{MAX_INPUT_NESTING, module_items_in_macro, references_in_item};
     use crate::common::{
         ImportKind,
-        extraction::dependency::ReferenceOrigin::{self, MacroInput, MacroTemplate, Source},
+        extraction::{
+            dependency::ReferenceOrigin::{self, MacroInput, MacroTemplate, Source},
+            test_code::TestCode,
+        },
     };
+
+    #[test]
+    fn leaves_out_nested_test_code_only_when_asked() {
+        let source = r#"
+            impl crate::domain::Port for Handler {
+                fn call(&self) -> crate::domain::Value {
+                    #[cfg(test)]
+                    use crate::fixtures::sample;
+                    #[cfg(test)]
+                    let checked = crate::fixtures::check();
+                    match crate::domain::value() {
+                        #[cfg(test)]
+                        crate::fixtures::Value::Fake => crate::fixtures::fake(),
+                        value => value,
+                    }
+                }
+
+                #[cfg(all(test, unix))]
+                fn helper() -> crate::fixtures::Helper {
+                    crate::fixtures::Helper
+                }
+            }
+        "#;
+        let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
+        let paths = |test_code| {
+            references_in_item(&item, Source, test_code)
+                .into_iter()
+                .map(|reference| reference.segments.join("::"))
+                .collect::<Vec<_>>()
+        };
+
+        let production = paths(TestCode::Skip);
+        let everything = paths(TestCode::Read);
+
+        assert_eq!(
+            production,
+            [
+                "crate::domain::Port",
+                "crate::domain::Value",
+                "crate::domain::value"
+            ]
+        );
+        for test_path in [
+            "crate::fixtures::sample",
+            "crate::fixtures::check",
+            "crate::fixtures::Value::Fake",
+            "crate::fixtures::fake",
+            "crate::fixtures::Helper",
+        ] {
+            assert!(
+                everything.iter().any(|path| path == test_path),
+                "{test_path}"
+            );
+        }
+    }
 
     #[test]
     fn visits_qualified_paths_in_signatures_bodies_patterns_impls_and_attributes() {
@@ -981,7 +1106,7 @@ mod tests {
             }
         "#;
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        let references = references_in_item(&item, Source);
+        let references = references_in_item(&item, Source, TestCode::Read);
         let paths = references
             .iter()
             .map(|reference| reference.segments.join("::"))
@@ -1011,7 +1136,7 @@ mod tests {
 
     fn visited(source: &str) -> Vec<(String, ImportKind, usize, usize)> {
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        references_in_item(&item, Source)
+        references_in_item(&item, Source, TestCode::Read)
             .into_iter()
             .map(|reference| {
                 let path = reference.segments.join("::");
@@ -1037,7 +1162,7 @@ mod tests {
     /// Returns each reference as written, with the context in which it was written.
     fn written(source: &str) -> Vec<(String, ReferenceOrigin)> {
         let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-        references_in_item(&item, Source)
+        references_in_item(&item, Source, TestCode::Read)
             .into_iter()
             .map(|reference| (reference.written, reference.origin))
             .collect()
@@ -1125,7 +1250,7 @@ mod tests {
     fn binds_the_names_that_imports_in_module_level_macro_input_declare() {
         let bindings = |source: &str| {
             let item = syn::parse_str::<Item>(source).expect("fixture item should parse");
-            references_in_item(&item, Source)
+            references_in_item(&item, Source, TestCode::Read)
                 .into_iter()
                 .map(|reference| (reference.written, reference.binding))
                 .collect::<Vec<_>>()
@@ -1420,7 +1545,7 @@ struct Settings;";
             "#[derive(serde::Serialize, crate::macros::Local)] struct Value;",
         )
         .expect("fixture item should parse");
-        let references = references_in_item(&item, Source);
+        let references = references_in_item(&item, Source, TestCode::Read);
 
         assert!(references.iter().any(|reference| {
             reference.segments == ["serde", "Serialize"]

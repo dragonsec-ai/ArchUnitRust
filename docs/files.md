@@ -60,7 +60,10 @@ implicitly exempt; list every permitted area deliberately.
 
 ## External crates
 
-External rules inspect crate names as Rust code sees them. Repeated `matching` calls are OR
+External rules judge each reference into another crate by the path it names there, starting with
+the crate's name as Rust code sees it. A pattern matches the path it names and every path below
+it: `std` covers everything in `std`, and `std::fs` covers `std::fs::read_to_string`, also where
+the code writes `fs::read_to_string` after `use std::fs;`. Repeated `matching` calls are OR
 alternatives:
 
 ```rust
@@ -77,25 +80,56 @@ let rule = project_files()
 let _: &dyn Checkable = &rule;
 ```
 
-Use `should_not()` for a denylist instead. Cargo renames matter: a dependency renamed in
-`Cargo.toml` is matched by the name available to source code.
+Use `should_not()` for a denylist instead. A denylist failure lists the references into the
+forbidden modules and names those modules; an allowlist failure lists the references that no
+pattern allows:
+
+```rust
+use archunit::{Checkable, project_files};
+
+let no_io = project_files()
+    .in_path("src/domain/**")
+    .should_not()
+    .depend_on_external_modules()
+    .matching("std::fs")
+    .matching("std::net");
+
+let _: &dyn Checkable = &no_io;
+```
+
+Cargo renames matter: a dependency renamed in `Cargo.toml` is matched by the name available to
+source code. A pattern whose crate, the part before the first `::`, matches no dependency in a
+`Cargo.toml` of the workspace and no sysroot crate such as `std` fails the rule with an empty
+target, as a misspelt file target does. A crate of the workspace is no external crate: a
+dependency on it is a dependency on its files, which `depend_on_files()` checks, and the failure
+says so. A misspelt module below an existing crate, such as `std::fss`, cannot be told from a
+module that the code does not use yet, so it is not reported. When imports for different `cfg`s lead one name to different paths, such as
+`std::os::unix` and `std::os::windows`, a reference through it is matched by the part the paths
+share, `std::os`.
 
 ## Cycles
 
-`have_no_cycles` checks cycles wholly inside the selected file set. Rust module ownership can add
-structural `Mod` and `PubUse` edges that are not executable coupling. Exclude those syntax kinds
-when that distinction is part of the policy:
+`have_no_cycles` checks cycles wholly inside the selected file set. Rust module ownership adds
+structural `Mod` and `PubUse` edges that are not executable coupling: a parent that declares
+`mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's error type
+is no cycle. Cycle rules ignore both kinds by default. Count them again, or exclude more kinds,
+when the policy needs it:
 
 ```rust
 use archunit::{Checkable, ImportKind, project_files};
 
-let rule = project_files()
+let structure = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
-    .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
+    .including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
+let without_macros = project_files()
+    .in_path("src/files**")
+    .should()
+    .have_no_cycles()
+    .excluding_dependency_kinds([ImportKind::MacroReference]);
 
-let _: &dyn Checkable = &rule;
+let _: [&dyn Checkable; 2] = [&structure, &without_macros];
 ```
 
 Filtering is evidence-aware. If a merged source-target edge also contains `Use`,

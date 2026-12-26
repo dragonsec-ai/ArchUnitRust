@@ -18,6 +18,7 @@ mod reference_visitor;
 mod source_exclusions;
 mod source_file;
 mod source_options;
+mod test_code;
 mod use_tree;
 
 pub use cargo_project::{CargoProject, CargoTarget, CargoTargetKind};

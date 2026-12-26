@@ -4,10 +4,16 @@ use crate::common::ProjectedEdge;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalModuleDependencyViolation {
-    /// The projected dependency together with every raw Rust reference that produced it.
+    /// The projected dependency with the raw Rust references that fail the rule. References to
+    /// the same crate that pass the rule, such as `std::collections::HashMap` under a rule that
+    /// forbids `std::fs`, are left out.
     pub dependency: ProjectedEdge,
     /// Whether this dependency matched a forbidden crate rather than missing an allowed crate.
     pub is_negated: bool,
+    /// For a forbidden dependency, the forbidden modules that the references use, each as the
+    /// shortest part of a reference's path that a pattern matches, such as `std::fs` for
+    /// `std::fs::read_to_string` under a rule that forbids `std::fs`. Empty for an allowlist.
+    pub forbidden_modules: Vec<String>,
 }
 
 impl ExternalModuleDependencyViolation {
@@ -17,7 +23,15 @@ impl ExternalModuleDependencyViolation {
         Self {
             dependency,
             is_negated,
+            forbidden_modules: Vec::new(),
         }
+    }
+
+    /// Records the forbidden modules that the references of a forbidden dependency use.
+    #[must_use]
+    pub fn with_forbidden_modules(mut self, modules: impl IntoIterator<Item = String>) -> Self {
+        self.forbidden_modules = modules.into_iter().collect();
+        self
     }
 }
 

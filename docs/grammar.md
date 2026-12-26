@@ -58,7 +58,8 @@ conditions invert directly. Dependency conditions have the more useful architect
 
 - `should().depend_on_files()` is an allowlist for every outgoing dependency from each subject;
 - `should_not().depend_on_files()` is a denylist of matched targets;
-- the external-module equivalents apply the same semantics to Cargo-visible crate names.
+- the external-module equivalents apply the same semantics to paths into external crates, such as
+  `serde` or `std::fs`.
 
 Cycle freedom is positive only. Slice diagram adherence is positive only, while a forbidden pair of
 slices uses `should_not().contain_dependency(source, target)`.
@@ -66,8 +67,10 @@ slices uses `should_not().contain_dependency(source, target)`.
 ## Object selectors
 
 Some conditions need an object before the sentence is complete. `depend_on_files()` accepts
-`with_name`, `in_folder`, `in_path`, and `in_file`; repeated object selectors are OR alternatives.
-`depend_on_external_modules()` accepts repeated `matching` crate-name globs.
+`with_name`, `in_folder` and `in_path`; repeated object selectors are OR alternatives. It has no
+`in_file`: a path without glob metacharacters, such as `in_path("src/db.rs")`, names one file.
+`depend_on_external_modules()` accepts repeated `matching` globs for paths into external crates,
+such as `serde` or `std::fs`; each also matches the paths below the one it names.
 
 ```rust
 use archunit::{Checkable, project_files};

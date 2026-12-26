@@ -1,5 +1,5 @@
 use crate::{
-    common::{Edge, EmptyTestViolation, Filter},
+    common::{Edge, EmptyTarget, EmptyTestViolation, Filter},
     files::{
         CustomFileViolation, CycleViolation, ExternalModuleDependencyViolation,
         FileDependencyViolation, FilePatternViolation,
@@ -44,6 +44,9 @@ impl ViolationFactory {
 }
 
 fn format_empty_test(violation: &EmptyTestViolation) -> TestViolation {
+    if let Some(target) = &violation.target {
+        return format_empty_target(violation, target);
+    }
     let (singular, plural) = if violation.subject.ends_with("types") {
         ("type", "types")
     } else {
@@ -74,6 +77,57 @@ fn format_empty_test(violation: &EmptyTestViolation) -> TestViolation {
         format!("Usually the pattern has a typo, or the {plural} were moved or renamed."),
         EMPTY_TEST_OPT_OUT.to_owned(),
     ];
+
+    TestViolation::new(message, details.join("\n"))
+}
+
+/// Formats a target of a rule that matched nothing, such as a misspelt dependency target.
+fn format_empty_target(violation: &EmptyTestViolation, target: &EmptyTarget) -> TestViolation {
+    let patterns = violation
+        .selectors
+        .iter()
+        .map(selector_patterns)
+        .collect::<Vec<_>>()
+        .join(" or ");
+    let message = match target {
+        EmptyTarget::Files => format!(
+            "Empty target: no file matches {patterns} (a dependency target of this rule), so the rule never sees a dependency on it."
+        ),
+        EmptyTarget::Layer(name) => format!(
+            "Empty target: no file matches {patterns} (the files of layer '{name}'), so the rule never sees a dependency on this layer."
+        ),
+        EmptyTarget::Slice { name, existing } => {
+            let existing = existing
+                .iter()
+                .map(|slice| format!("'{slice}'"))
+                .collect::<Vec<_>>();
+            let found = match existing.as_slice() {
+                [] => "it finds no slices".to_owned(),
+                [single] => format!("the only slice is {single}"),
+                [init @ .., last] => format!("the slices are {} and {last}", init.join(", ")),
+            };
+            format!(
+                "Empty slice: this rule names the slice '{name}', but no file belongs to it ({found}), so the rule never sees a dependency from or to it."
+            )
+        }
+        EmptyTarget::ExternalCrate { .. } => format!(
+            "Empty target: no external crate matches {patterns} (an external module target of this rule), so the rule never sees a dependency on it."
+        ),
+    };
+    let mut details = Vec::new();
+    if let EmptyTarget::ExternalCrate { workspace_crates } = target {
+        for name in workspace_crates {
+            details.push(format!(
+                "'{name}' is a crate of this workspace, so a dependency on it is a dependency on its files: name them with depend_on_files() instead."
+            ));
+        }
+    }
+    details.push("This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.".to_owned());
+    details.push(match target {
+        EmptyTarget::ExternalCrate { .. } => "Usually the crate name has a typo, or the crate is no dependency in Cargo.toml. A pattern starts with the name the code uses for the crate, after renames.".to_owned(),
+        _ => "Usually the pattern or name has a typo, or the files were moved or renamed.".to_owned(),
+    });
+    details.push(EMPTY_TEST_OPT_OUT.replace("If the selection is meant", "If the target is meant"));
 
     TestViolation::new(message, details.join("\n"))
 }
@@ -131,9 +185,23 @@ fn format_external_module_dependency(
 ) -> TestViolation {
     let edge = &violation.dependency;
     let relationship = if violation.is_negated {
+        let modules = if violation.forbidden_modules.is_empty() {
+            vec![format!("'{}'", edge.target_label)]
+        } else {
+            violation
+                .forbidden_modules
+                .iter()
+                .map(|module| format!("'{module}'"))
+                .collect()
+        };
+        let modules = match modules.as_slice() {
+            [single] => format!("module {single}"),
+            [init @ .., last] => format!("modules {} and {last}", init.join(", ")),
+            [] => String::new(),
+        };
         format!(
-            "File '{}' depends on forbidden external module '{}'.",
-            edge.source_label, edge.target_label
+            "File '{}' depends on forbidden external {modules}.",
+            edge.source_label
         )
     } else {
         format!(
@@ -312,8 +380,8 @@ mod tests {
 
     use crate::{
         common::{
-            DependencyLocation, Edge, EmptyTestViolation, Graph, ImportKind, ProjectedEdge,
-            RegexFactory, pattern, project_to_nodes,
+            DependencyLocation, Edge, EmptyTarget, EmptyTestViolation, Graph, ImportKind,
+            ProjectedEdge, RegexFactory, pattern, project_to_nodes,
         },
         files::{
             CustomFileViolation, CycleViolation, ExternalModuleDependencyViolation,
@@ -418,6 +486,91 @@ mod tests {
         );
         let type_details = "This check is deliberate: a rule that selects no types always passes and protects nothing.\nUsually the pattern has a typo, or the types were moved or renamed.\n";
         assert!(types.details.starts_with(type_details));
+    }
+
+    #[test]
+    fn formats_each_kind_of_empty_target() {
+        let factory = RegexFactory::default();
+        let files = EmptyTestViolation::for_target(
+            EmptyTarget::Files,
+            [factory
+                .path_matcher("src/dbb/**")
+                .expect("fixture selector should compile")],
+            true,
+        );
+        let layer = EmptyTestViolation::for_target(
+            EmptyTarget::Layer("db".to_owned()),
+            [factory
+                .path_matcher("src/databse/**")
+                .expect("fixture selector should compile")],
+            true,
+        );
+        let slice = EmptyTestViolation::for_target(
+            EmptyTarget::Slice {
+                name: "aplication".to_owned(),
+                existing: vec!["api".to_owned(), "application".to_owned()],
+            },
+            [],
+            true,
+        );
+
+        let [files, layer, slice] = [files, layer, slice]
+            .map(|violation| ViolationFactory::from_violation(&Violation::from(violation)));
+
+        assert_eq!(
+            files.message,
+            "Empty target: no file matches 'src/dbb/**' (a dependency target of this rule), so the rule never sees a dependency on it."
+        );
+        assert_eq!(
+            layer.message,
+            "Empty target: no file matches 'src/databse/**' (the files of layer 'db'), so the rule never sees a dependency on this layer."
+        );
+        assert_eq!(
+            slice.message,
+            "Empty slice: this rule names the slice 'aplication', but no file belongs to it (the slices are 'api' and 'application'), so the rule never sees a dependency from or to it."
+        );
+        assert_eq!(
+            files.details,
+            "This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.\nUsually the pattern or name has a typo, or the files were moved or renamed.\nIf the target is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true)."
+        );
+    }
+
+    #[test]
+    fn formats_an_external_crate_that_matches_nothing_with_a_workspace_crate_hint() {
+        let module = |pattern: &str| {
+            RegexFactory::default()
+                .module_path_matcher(pattern)
+                .expect("fixture selector should compile")
+        };
+        let typo = EmptyTestViolation::for_target(
+            EmptyTarget::ExternalCrate {
+                workspace_crates: Vec::new(),
+            },
+            [module("reqwset")],
+            true,
+        );
+        let workspace = EmptyTestViolation::for_target(
+            EmptyTarget::ExternalCrate {
+                workspace_crates: vec!["kernel".to_owned()],
+            },
+            [module("kernel::telemetry")],
+            true,
+        );
+
+        let [typo, workspace] = [typo, workspace]
+            .map(|violation| ViolationFactory::from_violation(&Violation::from(violation)));
+
+        assert_eq!(
+            typo.message,
+            "Empty target: no external crate matches 'reqwset' (an external module target of this rule), so the rule never sees a dependency on it."
+        );
+        assert_eq!(
+            typo.details,
+            "This check is deliberate: a target that matches nothing never matches a dependency, so a rule that forbids it passes without checking anything, and a rule that allows it allows nothing.\nUsually the crate name has a typo, or the crate is no dependency in Cargo.toml. A pattern starts with the name the code uses for the crate, after renames.\nIf the target is meant to be empty, or you have another clear reason, you can turn this check off with CheckOptions::new().with_allow_empty_tests(true)."
+        );
+        assert!(workspace.details.starts_with(
+            "'kernel' is a crate of this workspace, so a dependency on it is a dependency on its files: name them with depend_on_files() instead.\nThis check is deliberate"
+        ));
     }
 
     #[test]

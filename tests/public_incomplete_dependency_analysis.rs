@@ -1,9 +1,10 @@
 use std::{error::Error, path::PathBuf};
 
 use archunit::{
-    ArchUnitError, CheckOptions, Checkable, ExtractionDiagnostic, ExtractionDiagnosticKind,
-    IncompleteDependencyAnalysis, ProjectLocator, SourceOptions, assert_passes, extract_graph,
-    layers_in, locate_project_from, pattern, project_files_in, project_slices_in,
+    ArchUnitError, CheckOptions, Checkable, EmptyTarget, ExtractionDiagnostic,
+    ExtractionDiagnosticKind, IncompleteDependencyAnalysis, ProjectLocator, SourceOptions,
+    assert_passes, extract_graph, layers_in, locate_project_from, pattern, project_files_in,
+    project_slices_in,
 };
 
 fn project() -> PathBuf {
@@ -112,7 +113,24 @@ fn selected_paths_block_on_an_unparsed_intermediate_module() {
     }
 
     assert_passes!(rule("src/unrelated.rs", hidden));
-    assert_passes!(rule("src/unrelated.rs", "src/excluded.rs"));
+    // The ignored file is no part of the project: a rule whose only target is that file checks
+    // nothing and says so, and the file's parse failure never blocks the rule.
+    let ignored = rule("src/unrelated.rs", "src/excluded.rs")
+        .check()
+        .expect("an ignored target is an empty target, not an incomplete analysis");
+    let [violation] = ignored.as_slice() else {
+        panic!("expected one empty target, got {ignored:?}");
+    };
+    assert_eq!(
+        violation
+            .as_empty_test()
+            .and_then(|empty| empty.target.clone()),
+        Some(EmptyTarget::Files)
+    );
+    assert_passes!(
+        rule("src/unrelated.rs", "src/excluded.rs"),
+        CheckOptions::new().with_allow_empty_tests(true)
+    );
     assert_passes!(rule("src/direct_import.rs", hidden));
 
     let violations = rule("src/selected.rs", "src/known.rs")

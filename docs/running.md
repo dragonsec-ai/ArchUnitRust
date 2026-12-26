@@ -101,7 +101,7 @@ are:
 | `with_logging(LoggingOptions)` | enable this check's explicit logger |
 | `with_fresh_graph(bool)` | read current Rust sources for this check while leaving the shared graph cache alone |
 | `with_clear_cache(bool)` | clear the process-wide graph cache before running this check |
-| `with_test_sources(bool)` | include Cargo test, example, and benchmark targets |
+| `with_test_sources(bool)` | include test code: Cargo test, example, and benchmark targets, and code under `#[cfg(test)]` or `#[test]` in production targets |
 
 Pass the value to `check_with(&options)` or as the macro's second argument:
 
@@ -112,6 +112,15 @@ let options = CheckOptions::new().with_test_sources(true);
 let rule = project_files().in_path("tests/**").should().have_no_cycles();
 assert_passes!(rule, options);
 ```
+
+By default, a production target is read without the code it compiles only for tests: items under
+`#[cfg(test)]` or another `cfg` that holds only with `test`, such as `#[cfg(all(test, unix))]`,
+including the file of `#[cfg(test)] mod tests;` and every file below it, a file that starts with
+`#![cfg(test)]`, and functions marked `#[test]` or `#[tokio::test]`. Code under
+`#[cfg(any(test, feature = "testing"))]` also compiles without `test`, so it stays. The graph
+behind dependency rules, graph reports and distance metrics has no node for a test-only file. Count
+and LCOM metrics read whole files, as before. For the graph API, `SourceOptions::with_test_code`
+controls the same choice.
 
 ## Exclude sources for the whole workspace
 
@@ -217,8 +226,12 @@ retains its binding when `local_crate` is declared with `extern crate self as lo
 ## When a rule selects nothing
 
 The default `EmptyTestViolation` protects against misspelled and stale scopes. It checks selected
-subjects, not derived edges, so an existing isolated file is not empty. Make a genuinely optional
-scope explicit:
+subjects, not derived edges, so an existing isolated file is not empty. It also checks what a rule
+names on its target side: a dependency target selector that matches no file, a target layer without
+files, a slice name that no file belongs to, and an external module pattern whose crate is no
+dependency in a `Cargo.toml` of the workspace and no sysroot crate each fail with an empty target,
+whose message names the pattern or name that matched nothing. Make a genuinely optional scope
+explicit:
 
 ```rust,no_run
 use archunit::{CheckOptions, assert_passes, project_files};

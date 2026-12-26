@@ -20,6 +20,7 @@ use super::{
         references_in_attributes, references_in_item, references_in_macro_call,
         written_extern_crate, written_use, written_visibility,
     },
+    test_code::{TestCode, is_test_only, item_attributes},
     use_tree::flatten_use_tree,
 };
 
@@ -28,6 +29,8 @@ pub(crate) struct RawDependencyExtraction {
     pub unparsed_modules: BTreeMap<LogicalModule, ExtractionDiagnostic>,
     pub references: Vec<RawReference>,
     pub diagnostics: Vec<ExtractionDiagnostic>,
+    /// The files that production targets compile only for tests, which are left out.
+    pub test_files: BTreeSet<String>,
 }
 
 pub(crate) fn extract_raw_dependencies(
@@ -55,6 +58,10 @@ pub(crate) fn extract_raw_dependencies(
         reached: BTreeSet::new(),
         unreached_depth: 0,
         crate_roots: Vec::new(),
+        include_test_code: options.includes_test_code(),
+        test_modules: BTreeSet::new(),
+        test_files: BTreeSet::new(),
+        walked_files: BTreeSet::new(),
     };
 
     for target in project.source_targets(options) {
@@ -104,13 +111,19 @@ pub(crate) fn extract_raw_dependencies(
         references,
         diagnostics,
         ignored_declarations,
+        test_modules,
+        mut test_files,
+        walked_files,
         ..
     } = extractor;
     for (module, source) in excluded_modules {
         index.entry(module).or_insert(source);
     }
+    // A file that another declaration reads as production code stays.
+    test_files.retain(|file| !walked_files.contains(file));
     let references = references
         .into_iter()
+        .filter(|reference| !declares_test_module(reference, &test_modules))
         .map(|mut reference| {
             reference.ignored =
                 ignored_declarations
@@ -127,7 +140,22 @@ pub(crate) fn extract_raw_dependencies(
         unparsed_modules,
         references,
         diagnostics,
+        test_files,
     }
+}
+
+/// Returns whether a reference is the `mod` declaration of a module that compiles only for tests,
+/// as the declaration of a file that starts with `#![cfg(test)]` is.
+fn declares_test_module(reference: &RawReference, test_modules: &BTreeSet<LogicalModule>) -> bool {
+    reference.kind == ImportKind::Mod
+        && reference
+            .segments
+            .first()
+            .is_some_and(|first| first == "crate")
+        && test_modules.contains(&LogicalModule {
+            segments: reference.segments[1..].to_vec(),
+            ..reference.module.clone()
+        })
 }
 
 struct ModuleExtractor<'a> {
@@ -151,6 +179,14 @@ struct ModuleExtractor<'a> {
     /// How many files that no `mod` declaration reaches are being read, one inside the other.
     unreached_depth: usize,
     crate_roots: Vec<CrateRoot>,
+    /// Whether the code that production targets compile only for tests is read.
+    include_test_code: bool,
+    /// Modules that production targets compile only for tests, which are left out.
+    test_modules: BTreeSet<LogicalModule>,
+    /// The files of those modules.
+    test_files: BTreeSet<String>,
+    /// Every file whose items are read.
+    walked_files: BTreeSet<String>,
 }
 
 /// The root module of a crate and the directory its `mod` declarations start from.
@@ -313,6 +349,20 @@ impl ModuleExtractor<'_> {
         contents: &str,
         parsed: &syn::File,
     ) {
+        // `#![cfg(test)]` at the top of a file makes the whole module test code.
+        if self.test_code(module) == TestCode::Skip && is_test_only(&parsed.attrs) {
+            self.test_modules.insert(module.clone());
+            self.test_files.insert(source.to_owned());
+            if self
+                .index
+                .get(module)
+                .is_some_and(|indexed| indexed == source)
+            {
+                self.index.remove(module);
+            }
+            return;
+        }
+        self.walked_files.insert(source.to_owned());
         self.ignored_declarations
             .entry(source.to_owned())
             .or_insert_with(|| IgnoredDeclarations::from_source(contents, parsed));
@@ -363,7 +413,12 @@ impl ModuleExtractor<'_> {
                 continue;
             }
             let (subject, detail) = match self.read_unreached_file(&path, &identifier) {
-                Ok((module, name)) => {
+                // A file below a module that compiles only for tests is test code too.
+                Ok(None) => {
+                    self.test_files.insert(identifier);
+                    continue;
+                }
+                Ok(Some((module, name))) => {
                     let module_path = module_path(&module.segments);
                     (
                         Some(module.segments.join("::")),
@@ -389,12 +444,13 @@ impl ModuleExtractor<'_> {
     }
 
     /// Reads a file that no `mod` declaration reached as the module that its location names in
-    /// the crate whose root directory is closest, and returns the module and crate.
+    /// the crate whose root directory is closest, and returns the module and crate, or `None` for
+    /// a file in a module that compiles only for tests.
     fn read_unreached_file(
         &mut self,
         path: &Path,
         identifier: &str,
-    ) -> Result<(LogicalModule, String), String> {
+    ) -> Result<Option<(LogicalModule, String)>, String> {
         let root = self.owning_crate_root(path)?;
         let relative = path
             .strip_prefix(&root.directory)
@@ -417,6 +473,15 @@ impl ModuleExtractor<'_> {
                 module_name(segment).ok_or_else(|| format!("{segment} is no module name"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let in_test_module = (0..=segments.len()).any(|length| {
+            self.test_modules.contains(&LogicalModule {
+                segments: segments[..length].to_vec(),
+                ..root.module.clone()
+            })
+        });
+        if in_test_module {
+            return Ok(None);
+        }
         // The declarations of a module that does not parse are unknown, so whatever is below it
         // stays unknown too, and paths through it keep blocking rules.
         for length in 0..segments.len() {
@@ -457,7 +522,7 @@ impl ModuleExtractor<'_> {
             &parsed,
         );
         self.unreached_depth -= 1;
-        Ok((module, name))
+        Ok(Some((module, name)))
     }
 
     /// Returns the crate root whose directory is the closest one around `path`, preferring a
@@ -537,6 +602,16 @@ impl ModuleExtractor<'_> {
             || self.conditional_modules.contains(module)
     }
 
+    /// Returns whether the code that this module's target compiles only for tests is read. Test,
+    /// example and benchmark targets are read whole.
+    fn test_code(&self, module: &LogicalModule) -> TestCode {
+        if self.include_test_code || module.dependency_scope == CargoDependencyScope::Development {
+            TestCode::Read
+        } else {
+            TestCode::Skip
+        }
+    }
+
     fn walk_items(
         &mut self,
         items: &[Item],
@@ -546,7 +621,14 @@ impl ModuleExtractor<'_> {
         module_directory: &Path,
         context: ItemContext,
     ) {
+        let test_code = self.test_code(module);
         for item in items {
+            if test_code == TestCode::Skip && is_test_only(item_attributes(item)) {
+                if let Item::Mod(item_mod) = item {
+                    self.skip_test_module(item_mod, source_path, module, module_directory, context);
+                }
+                continue;
+            }
             match item {
                 Item::Mod(item_mod) => self.walk_module_item(
                     item_mod,
@@ -582,14 +664,61 @@ impl ModuleExtractor<'_> {
                             },
                         );
                     } else {
-                        let references = references_in_item(item, context.origin);
+                        let references = references_in_item(item, context.origin, test_code);
                         self.push_references(references, source, module, true);
                     }
                 }
                 item => {
-                    let references = references_in_item(item, context.origin);
+                    let references = references_in_item(item, context.origin, test_code);
                     self.push_references(references, source, module, true);
                 }
+            }
+        }
+    }
+
+    /// Leaves out a module that compiles only for tests, such as `#[cfg(test)] mod tests;`, with
+    /// each file it can be read from, so that no file below it is read by its location either.
+    fn skip_test_module(
+        &mut self,
+        item: &ItemMod,
+        source_path: &Path,
+        module: &LogicalModule,
+        module_directory: &Path,
+        context: ItemContext,
+    ) {
+        let mut segments = module.segments.clone();
+        segments.push(item.ident.to_string());
+        self.test_modules.insert(LogicalModule {
+            segments,
+            ..module.clone()
+        });
+        if item.content.is_some() {
+            return;
+        }
+        let mut candidates = match literal_path_attribute(&item.attrs) {
+            Some(relative) => vec![attributed_path(
+                &relative,
+                source_path,
+                module_directory,
+                context,
+            )],
+            None => {
+                let file_name = item.ident.unraw().to_string();
+                vec![
+                    module_directory.join(format!("{file_name}.rs")),
+                    module_directory.join(&file_name).join("mod.rs"),
+                ]
+            }
+        };
+        candidates.extend(
+            conditional_path_attributes(&item.attrs)
+                .iter()
+                .map(|relative| attributed_path(relative, source_path, module_directory, context)),
+        );
+        for candidate in candidates {
+            if let Some(identifier) = self.available.get(&candidate) {
+                self.reached.insert(identifier.clone());
+                self.test_files.insert(identifier.clone());
             }
         }
     }
@@ -682,18 +811,8 @@ impl ModuleExtractor<'_> {
             return;
         }
 
-        // A file named by a `#[path]` attribute starts where the declaring file is, or the
-        // directory of the inline module around the declaration.
-        let attributed = |relative: &Path| {
-            let candidate = if context.inside_inline_module {
-                module_directory.join(relative)
-            } else {
-                source_path
-                    .parent()
-                    .map_or_else(|| relative.to_path_buf(), |parent| parent.join(relative))
-            };
-            canonical_if_existing(candidate)
-        };
+        let attributed =
+            |relative: &Path| attributed_path(relative, source_path, module_directory, context);
         let mut candidates = match &path_attribute {
             PathAttribute::Literal(relative) => vec![attributed(relative)],
             PathAttribute::Absent | PathAttribute::Invalid => {
@@ -947,6 +1066,41 @@ enum PathAttribute {
     Absent,
     Literal(PathBuf),
     Invalid,
+}
+
+/// Returns the path that a `#[path = "..."]` attribute names, if it names one.
+fn literal_path_attribute(attributes: &[Attribute]) -> Option<PathBuf> {
+    let attribute = attributes
+        .iter()
+        .find(|attribute| attribute.path().is_ident("path"))?;
+    let Meta::NameValue(name_value) = &attribute.meta else {
+        return None;
+    };
+    let Expr::Lit(expression) = &name_value.value else {
+        return None;
+    };
+    let Lit::Str(path) = &expression.lit else {
+        return None;
+    };
+    Some(PathBuf::from(path.value()))
+}
+
+/// Returns the file that a `#[path]` attribute names. The path starts where the declaring file
+/// is, or in the directory of the inline module around the declaration.
+fn attributed_path(
+    relative: &Path,
+    source_path: &Path,
+    module_directory: &Path,
+    context: ItemContext,
+) -> PathBuf {
+    let candidate = if context.inside_inline_module {
+        module_directory.join(relative)
+    } else {
+        source_path
+            .parent()
+            .map_or_else(|| relative.to_path_buf(), |parent| parent.join(relative))
+    };
+    canonical_if_existing(candidate)
 }
 
 /// A source file found for a `mod` declaration.

@@ -2,7 +2,7 @@ use crate::common::{Filter, PatternError, ProjectLocator, RegexFactory};
 
 use super::{DependOnExternalModuleCondition, MatchPatternFileConditionBuilder};
 
-/// Immutable object stage selecting external Cargo-visible crate names.
+/// Immutable object stage selecting external crates, or modules below them, by their paths.
 #[derive(Debug, Clone)]
 #[must_use = "an external dependency stage has no effect until it is selected and checked"]
 pub struct DependOnExternalModuleConditionBuilder {
@@ -43,12 +43,17 @@ impl DependOnExternalModuleConditionBuilder {
         self.condition.selector_error()
     }
 
-    /// Selects external crate names matching `pattern`.
+    /// Selects the external modules that `pattern` matches.
+    ///
+    /// The pattern is a glob for a path into a crate, from the name the code uses for the crate
+    /// on. It matches the path it names and every path below it: `std` matches everything in
+    /// `std`, and `std::fs` matches `std::fs::read_to_string`, also when the code writes
+    /// `fs::read_to_string` after `use std::fs;`.
     pub fn matching(
         self,
         pattern: impl Into<crate::common::PatternSpec>,
     ) -> DependOnExternalModuleCondition {
-        let filter = RegexFactory::default().path_matcher(pattern);
+        let filter = RegexFactory::default().module_path_matcher(pattern);
         DependOnExternalModuleCondition::new(self, filter)
     }
 }
@@ -73,6 +78,9 @@ mod tests {
         assert!(!positive.is_negated());
         assert!(negative.is_negated());
         assert_eq!(positive.module_filters().len(), 1);
-        assert_eq!(positive.module_filters()[0].target(), PatternTarget::Path);
+        assert_eq!(
+            positive.module_filters()[0].target(),
+            PatternTarget::ModulePath
+        );
     }
 }

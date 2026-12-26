@@ -11,7 +11,7 @@ use std::{
 };
 
 use archunit::{
-    CheckOptions, Checkable, ExtractionDiagnosticKind, ProjectLocator, SourceOptions,
+    CheckOptions, Checkable, EmptyTarget, ExtractionDiagnosticKind, ProjectLocator, SourceOptions,
     clear_graph_cache, extract_graph, extract_graph_with_options, locate_project_from,
     project_files_in,
 };
@@ -213,7 +213,14 @@ fn manifest_edits_are_visible_after_project_discovery() {
         .should_not()
         .depend_on_external_modules()
         .matching("ghost_dep");
-    assert!(rule.check().expect("original rule").is_empty());
+    // No manifest declares `ghost_dep` yet, so the rule cannot see a dependency on it.
+    let undeclared = rule.check().expect("original rule");
+    assert!(matches!(
+        undeclared.as_slice(),
+        [violation] if violation
+            .as_empty_test()
+            .is_some_and(|data| matches!(data.target, Some(EmptyTarget::ExternalCrate { .. })))
+    ));
 
     let manifest = fixture.root().join("Cargo.toml");
     let contents = fs::read_to_string(&manifest).expect("manifest");

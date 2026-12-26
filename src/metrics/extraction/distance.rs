@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::common::{
-    ArchUnitError, CargoProject, CheckOptions, Graph, SourceOptions, extract_graph_with_options,
-};
+use crate::common::{ArchUnitError, CargoProject, CheckOptions, Graph, extract_graph_with_options};
 
 use super::{FileMetricsInfo, ProjectMetricsInfo, extract_project_metrics};
 
@@ -112,10 +110,25 @@ pub fn extract_distance_infos(
     project: &CargoProject,
     options: &CheckOptions,
 ) -> Result<Vec<DistanceInfo>, ArchUnitError> {
-    let source_options = SourceOptions::new().with_dev_targets(options.includes_test_sources());
-    let metrics = extract_project_metrics(project, source_options)?;
+    let metrics = extract_project_metrics(project, options.source_options())?;
     let graph = extract_graph_with_options(project, options)?.into_graph();
-    Ok(build_distance_infos(&metrics, &graph))
+    // A file that production targets compile only for tests is no component of the graph, so it
+    // is no component here either.
+    let components = graph
+        .edges()
+        .iter()
+        .filter(|edge| edge.is_self_edge())
+        .map(|edge| edge.source.as_str())
+        .collect::<BTreeSet<_>>();
+    let ProjectMetricsInfo { root, files, .. } = metrics;
+    let files = files
+        .into_iter()
+        .filter(|file| components.contains(file.path()))
+        .collect();
+    Ok(build_distance_infos(
+        &ProjectMetricsInfo::from_files(root, files),
+        &graph,
+    ))
 }
 
 #[cfg(test)]

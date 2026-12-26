@@ -38,7 +38,8 @@ fresh standalone Cargo consumer on that toolchain in addition to the repository'
 ## Rule behavior
 
 - **Identity and patterns.** Internal files use case-preserving, workspace-relative paths with
-  forward slashes. External nodes use the Cargo-visible crate name. Globs and regular expressions
+  forward slashes. External nodes use the Cargo-visible crate name, and external module patterns
+  match the path each reference names in its crate. Globs and regular expressions
   match the complete selected value and are case-sensitive by default. Chained selectors narrow the
   selection, any matching exclusion removes a file, and `in_file` takes an exact path.
   See [patterns and identifiers](patterns.md) for the selector variants.

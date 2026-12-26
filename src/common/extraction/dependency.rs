@@ -170,6 +170,7 @@ pub struct DependencyReference {
     line: usize,
     column: usize,
     written: String,
+    external_path: Option<String>,
 }
 
 impl DependencyReference {
@@ -190,12 +191,19 @@ impl DependencyReference {
             kind,
             line,
             column,
+            external_path: None,
         }
     }
 
     /// Replaces the text printed for this reference, which defaults to the referenced path.
     pub(crate) fn with_written(mut self, written: impl Into<String>) -> Self {
         self.written = written.into();
+        self
+    }
+
+    /// Records the path that the reference names in its external crate.
+    pub(crate) fn with_external_path(mut self, path: impl Into<String>) -> Self {
+        self.external_path = Some(path.into());
         self
     }
 
@@ -233,6 +241,17 @@ impl DependencyReference {
             Some(DependencyTarget::External(target)) => Some(target),
             Some(DependencyTarget::Internal(_)) | None => None,
         }
+    }
+
+    /// Returns the path that the reference names in its external crate, from the crate's
+    /// Cargo-visible name on, when the target is external.
+    ///
+    /// Imports are followed, so `fs::read_to_string` after `use std::fs;` names
+    /// `std::fs::read_to_string`. When imports for different `cfg`s lead to different paths, only
+    /// the part they share is kept, such as `std::os`.
+    #[must_use]
+    pub fn external_path(&self) -> Option<&str> {
+        self.external_path.as_deref()
     }
 
     /// Returns the Rust syntax category that produced the reference.
@@ -357,10 +376,22 @@ impl RawReference {
     }
 }
 
+/// The module of the workspace that a path leads to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct InternalResolution {
+    /// The file of the module.
     pub source: String,
-    pub module_segments: Vec<String>,
+    /// The module, in the crate where the path was resolved.
+    pub module: LogicalModule,
+    /// The segments of the path after the module, such as the name of an item.
+    pub tail: Vec<String>,
+}
+
+impl InternalResolution {
+    /// Returns whether the path goes on after the module.
+    pub fn has_tail(&self) -> bool {
+        !self.tail.is_empty()
+    }
 }
 
 #[cfg(test)]
