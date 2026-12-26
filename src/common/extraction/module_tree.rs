@@ -12,7 +12,7 @@ use syn::{
 use super::{
     CargoProject, ExtractionDiagnostic, ExtractionDiagnosticKind, ImportKind, SourceFile,
     SourceOptions,
-    cargo_project::workspace_identifier,
+    cargo_project::{CargoDependencyScope, workspace_identifier},
     dependency::{LogicalModule, RawReference, ReferenceOrigin},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
     reference_visitor::{
@@ -52,6 +52,9 @@ pub(crate) fn extract_raw_dependencies(
         conditional_modules: BTreeSet::new(),
         alternatives: BTreeSet::new(),
         alternative_depth: 0,
+        reached: BTreeSet::new(),
+        unreached_depth: 0,
+        crate_roots: Vec::new(),
     };
 
     for target in project.source_targets(options) {
@@ -75,6 +78,15 @@ pub(crate) fn extract_raw_dependencies(
             .path()
             .parent()
             .map_or_else(PathBuf::new, Path::to_path_buf);
+        // A build script declares its modules, so no file is read as one by its location.
+        if target.dependency_scope() != CargoDependencyScope::Build {
+            extractor.crate_roots.push(CrateRoot {
+                directory: module_directory.clone(),
+                module: module.clone(),
+                name: target.name().to_owned(),
+                is_library: target.is_dependency_target(),
+            });
+        }
         extractor.walk_source(
             source.path(),
             source.identifier(),
@@ -83,6 +95,7 @@ pub(crate) fn extract_raw_dependencies(
             Declaration::CRATE_ROOT,
         );
     }
+    extractor.read_unreached_files();
 
     let ModuleExtractor {
         mut index,
@@ -133,6 +146,19 @@ struct ModuleExtractor<'a> {
     alternatives: BTreeSet<(LogicalModule, String)>,
     /// How many alternative files are being read, one inside the other.
     alternative_depth: usize,
+    /// Every file that a `mod` declaration or a crate root leads to.
+    reached: BTreeSet<String>,
+    /// How many files that no `mod` declaration reaches are being read, one inside the other.
+    unreached_depth: usize,
+    crate_roots: Vec<CrateRoot>,
+}
+
+/// The root module of a crate and the directory its `mod` declarations start from.
+struct CrateRoot {
+    directory: PathBuf,
+    module: LogicalModule,
+    name: String,
+    is_library: bool,
 }
 
 /// Where a module is declared.
@@ -199,8 +225,9 @@ impl ModuleExtractor<'_> {
         module_directory: PathBuf,
         declaration: Declaration,
     ) {
+        self.reached.insert(source.to_owned());
         if self.active_files.iter().any(|active| active == path) {
-            self.diagnostics.push(ExtractionDiagnostic::new(
+            self.push_diagnostic(ExtractionDiagnostic::new(
                 source,
                 declaration.line,
                 ExtractionDiagnosticKind::ModuleCycle,
@@ -251,47 +278,44 @@ impl ModuleExtractor<'_> {
         declaration_line: Option<usize>,
         marks_module: bool,
     ) {
-        let contents = match fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(error) => {
+        match parse_source(path) {
+            Ok((contents, parsed)) => {
+                self.walk_file(path, source, module, module_directory, &contents, &parsed);
+            }
+            Err(failure) => {
+                let (kind, line) = match failure.line {
+                    Some(line) => (ExtractionDiagnosticKind::ParseFile, Some(line)),
+                    None => (ExtractionDiagnosticKind::ReadFile, declaration_line),
+                };
                 let diagnostic = ExtractionDiagnostic::new(
                     source,
-                    declaration_line,
-                    ExtractionDiagnosticKind::ReadFile,
+                    line,
+                    kind,
                     None,
                     Vec::new(),
-                    Some(error.to_string()),
+                    Some(failure.detail),
                 );
-                if marks_module {
+                if marks_module && self.unreached_depth == 0 {
                     self.unparsed_modules
                         .insert(module.clone(), diagnostic.clone());
                 }
-                self.diagnostics.push(diagnostic);
-                return;
+                self.push_diagnostic(diagnostic);
             }
-        };
-        let parsed = match syn::parse_file(&contents) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                let diagnostic = ExtractionDiagnostic::new(
-                    source,
-                    Some(error.span().start().line.max(1)),
-                    ExtractionDiagnosticKind::ParseFile,
-                    None,
-                    Vec::new(),
-                    Some(error.to_string()),
-                );
-                if marks_module {
-                    self.unparsed_modules
-                        .insert(module.clone(), diagnostic.clone());
-                }
-                self.diagnostics.push(diagnostic);
-                return;
-            }
-        };
+        }
+    }
+
+    fn walk_file(
+        &mut self,
+        path: &Path,
+        source: &str,
+        module: &LogicalModule,
+        module_directory: &Path,
+        contents: &str,
+        parsed: &syn::File,
+    ) {
         self.ignored_declarations
             .entry(source.to_owned())
-            .or_insert_with(|| IgnoredDeclarations::from_source(&contents, &parsed));
+            .or_insert_with(|| IgnoredDeclarations::from_source(contents, parsed));
 
         self.active_files.push(path.to_path_buf());
         self.walk_items(
@@ -303,6 +327,175 @@ impl ModuleExtractor<'_> {
             ItemContext::FILE,
         );
         self.active_files.pop();
+    }
+
+    /// Reports a diagnostic, which does not keep rules from being checked while a file that no
+    /// `mod` declaration reaches is read.
+    fn push_diagnostic(&mut self, diagnostic: ExtractionDiagnostic) {
+        if self.unreached_depth > 0 {
+            self.diagnostics.push(diagnostic.in_unreached_file());
+        } else {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// Reads every file that no `mod` declaration reached as the module its location names, as
+    /// when a `macro_rules!` macro declares the modules, and reports each such file with an
+    /// unreached-file diagnostic. Shallower files go first, so that a `mod.rs` file leads to the
+    /// files it declares.
+    fn read_unreached_files(&mut self) {
+        let mut unreached = self
+            .available
+            .iter()
+            .filter(|(_, identifier)| !self.reached.contains(*identifier))
+            .map(|(path, identifier)| (path.clone(), identifier.clone()))
+            .collect::<Vec<_>>();
+        // A `mod.rs` file is as deep as the module it is the file of.
+        unreached.sort_by_cached_key(|(path, identifier)| {
+            let is_mod_file = path.file_name().is_some_and(|name| name == "mod.rs");
+            (
+                path.components().count() - usize::from(is_mod_file),
+                identifier.clone(),
+            )
+        });
+        for (path, identifier) in unreached {
+            if self.reached.contains(&identifier) {
+                continue;
+            }
+            let (subject, detail) = match self.read_unreached_file(&path, &identifier) {
+                Ok((module, name)) => {
+                    let module_path = module_path(&module.segments);
+                    (
+                        Some(module.segments.join("::")),
+                        format!(
+                            "no mod declaration reaches the file, so it is read by its location as {module_path} of crate {name}"
+                        ),
+                    )
+                }
+                Err(reason) => (
+                    None,
+                    format!("no mod declaration reaches the file and {reason}, so it is not read"),
+                ),
+            };
+            self.push_diagnostic(ExtractionDiagnostic::new(
+                identifier,
+                None,
+                ExtractionDiagnosticKind::UnreachedFile,
+                subject,
+                Vec::new(),
+                Some(detail),
+            ));
+        }
+    }
+
+    /// Reads a file that no `mod` declaration reached as the module that its location names in
+    /// the crate whose root directory is closest, and returns the module and crate.
+    fn read_unreached_file(
+        &mut self,
+        path: &Path,
+        identifier: &str,
+    ) -> Result<(LogicalModule, String), String> {
+        let root = self.owning_crate_root(path)?;
+        let relative = path
+            .strip_prefix(&root.directory)
+            .map_err(|_| "no crate root's directory contains it".to_owned())?;
+        let mut segments = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        if let Some(last) = segments.last_mut() {
+            if let Some(stem) = last.strip_suffix(".rs") {
+                *last = stem.to_owned();
+            }
+        }
+        if segments.len() > 1 && segments.last().is_some_and(|last| last == "mod") {
+            segments.pop();
+        }
+        let segments = segments
+            .iter()
+            .map(|segment| {
+                module_name(segment).ok_or_else(|| format!("{segment} is no module name"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // The declarations of a module that does not parse are unknown, so whatever is below it
+        // stays unknown too, and paths through it keep blocking rules.
+        for length in 0..segments.len() {
+            let ancestor = LogicalModule {
+                segments: segments[..length].to_vec(),
+                ..root.module.clone()
+            };
+            if self.unparsed_modules.contains_key(&ancestor) {
+                return Err(format!(
+                    "{} around it cannot be parsed",
+                    module_path(&ancestor.segments)
+                ));
+            }
+        }
+        let module = LogicalModule {
+            segments,
+            ..root.module.clone()
+        };
+        let name = root.name.clone();
+        if let Some(existing) = self.index.get(&module) {
+            return Err(format!(
+                "{} is read from {existing}",
+                module_path(&module.segments)
+            ));
+        }
+        let (contents, parsed) = parse_source(path)
+            .map_err(|failure| format!("it does not parse: {}", failure.detail))?;
+
+        self.reached.insert(identifier.to_owned());
+        self.index.insert(module.clone(), identifier.to_owned());
+        self.unreached_depth += 1;
+        self.walk_file(
+            path,
+            identifier,
+            &module,
+            &module_directory_for_file(path),
+            &contents,
+            &parsed,
+        );
+        self.unreached_depth -= 1;
+        Ok((module, name))
+    }
+
+    /// Returns the crate root whose directory is the closest one around `path`, preferring a
+    /// library to the other crates in the same directory.
+    fn owning_crate_root(&self, path: &Path) -> Result<&CrateRoot, String> {
+        let around = self
+            .crate_roots
+            .iter()
+            .filter(|root| path.starts_with(&root.directory))
+            .collect::<Vec<_>>();
+        let Some(depth) = around
+            .iter()
+            .map(|root| root.directory.components().count())
+            .max()
+        else {
+            return Err("no crate root's directory contains it".to_owned());
+        };
+        let closest = around
+            .into_iter()
+            .filter(|root| root.directory.components().count() == depth)
+            .collect::<Vec<_>>();
+        let libraries = closest
+            .iter()
+            .copied()
+            .filter(|root| root.is_library)
+            .collect::<Vec<_>>();
+        match (closest.as_slice(), libraries.as_slice()) {
+            ([root], _) | (_, [root]) => Ok(root),
+            _ => {
+                let mut names = closest
+                    .iter()
+                    .map(|root| root.name.as_str())
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                names.dedup();
+                Err(format!("the crates {} could each own it", names.join(", ")))
+            }
+        }
     }
 
     fn register_module(
@@ -324,7 +517,7 @@ impl ModuleExtractor<'_> {
         if self.is_alternative(module, declaration) {
             return Registration::Alternative;
         }
-        self.diagnostics.push(ExtractionDiagnostic::new(
+        self.push_diagnostic(ExtractionDiagnostic::new(
             source,
             declaration.line,
             ExtractionDiagnosticKind::AmbiguousModule,
@@ -518,7 +711,7 @@ impl ModuleExtractor<'_> {
             .collect::<Vec<_>>();
         if matches.len() > 1 {
             self.push_module_reference(item, source, module, &child_module, context.origin);
-            self.diagnostics.push(ExtractionDiagnostic::new(
+            self.push_diagnostic(ExtractionDiagnostic::new(
                 source,
                 Some(line),
                 ExtractionDiagnosticKind::AmbiguousModule,
@@ -559,7 +752,7 @@ impl ModuleExtractor<'_> {
                 // A macro can drop or rewrite the declarations in its input, so only a
                 // declaration outside macro calls needs its file.
                 self.push_module_reference(item, source, module, &child_module, context.origin);
-                self.diagnostics.push(ExtractionDiagnostic::new(
+                self.push_diagnostic(ExtractionDiagnostic::new(
                     source,
                     Some(line),
                     ExtractionDiagnosticKind::MissingModule,
@@ -738,7 +931,7 @@ impl ModuleExtractor<'_> {
             }
         }
 
-        self.diagnostics.push(ExtractionDiagnostic::new(
+        self.push_diagnostic(ExtractionDiagnostic::new(
             source,
             Some(line),
             ExtractionDiagnosticKind::InvalidPathAttribute,
@@ -811,6 +1004,40 @@ fn collect_conditional_paths<'a>(metas: impl Iterator<Item = &'a Meta>, paths: &
             _ => {}
         }
     }
+}
+
+/// Why a source file could not be read or parsed, with the line of a syntax error.
+struct SourceFailure {
+    line: Option<usize>,
+    detail: String,
+}
+
+fn parse_source(path: &Path) -> Result<(String, syn::File), SourceFailure> {
+    let contents = fs::read_to_string(path).map_err(|error| SourceFailure {
+        line: None,
+        detail: error.to_string(),
+    })?;
+    let parsed = syn::parse_file(&contents).map_err(|error| SourceFailure {
+        line: Some(error.span().start().line.max(1)),
+        detail: error.to_string(),
+    })?;
+    Ok((contents, parsed))
+}
+
+/// Returns a file or directory name as a module name, as a raw identifier such as `r#match` for a
+/// keyword, or `None` when no module can have the name.
+fn module_name(name: &str) -> Option<String> {
+    if syn::parse_str::<syn::Ident>(name).is_ok() {
+        return Some(name.to_owned());
+    }
+    let raw = format!("r#{name}");
+    syn::parse_str::<syn::Ident>(&raw).is_ok().then_some(raw)
+}
+
+fn module_path(segments: &[String]) -> String {
+    let mut path = vec!["crate"];
+    path.extend(segments.iter().map(String::as_str));
+    path.join("::")
 }
 
 fn canonical_if_existing(path: PathBuf) -> PathBuf {

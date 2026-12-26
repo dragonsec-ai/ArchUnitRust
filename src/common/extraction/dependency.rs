@@ -24,6 +24,9 @@ pub enum ExtractionDiagnosticKind {
     AmbiguousReference,
     /// A path's first segment matched neither an internal module nor Cargo's external prelude.
     UnknownReference,
+    /// No `mod` declaration reached a source file, so it was read as the module its location
+    /// names, or not read when no module can be named. The detail says which.
+    UnreachedFile,
 }
 
 impl ExtractionDiagnosticKind {
@@ -39,6 +42,7 @@ impl ExtractionDiagnosticKind {
             Self::InvalidPathAttribute => "invalid-path-attribute",
             Self::AmbiguousReference => "ambiguous-reference",
             Self::UnknownReference => "unknown-reference",
+            Self::UnreachedFile => "unreached-file",
         }
     }
 }
@@ -79,6 +83,9 @@ pub struct ExtractionDiagnostic {
     subject: Option<String>,
     candidates: Vec<String>,
     detail: Option<String>,
+    /// Whether the diagnostic is about a file that no `mod` declaration reaches, which never
+    /// keeps a rule from being checked.
+    unreached: bool,
 }
 
 impl ExtractionDiagnostic {
@@ -99,7 +106,20 @@ impl ExtractionDiagnostic {
             subject,
             candidates,
             detail,
+            unreached: kind == ExtractionDiagnosticKind::UnreachedFile,
         }
+    }
+
+    /// Marks a diagnostic about a file that no `mod` declaration reaches, which never keeps a
+    /// rule from being checked.
+    pub(crate) fn in_unreached_file(mut self) -> Self {
+        self.unreached = true;
+        self
+    }
+
+    /// Returns whether the diagnostic is about a file that no `mod` declaration reaches.
+    pub(crate) const fn is_in_unreached_file(&self) -> bool {
+        self.unreached
     }
 
     /// Returns the normalized file identifier where extraction was limited.

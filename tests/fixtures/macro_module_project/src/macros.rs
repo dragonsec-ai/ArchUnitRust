@@ -34,3 +34,9 @@ macro_rules! cfg_if {
         $( #[cfg(not($meta))] $otherwise )*
     };
 }
+
+macro_rules! declare_generated {
+    () => {
+        pub mod generated;
+    };
+}

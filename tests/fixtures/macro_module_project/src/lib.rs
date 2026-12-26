@@ -60,3 +60,5 @@ mod sys;
 mod poll;
 
 mod r#match;
+
+declare_generated!();

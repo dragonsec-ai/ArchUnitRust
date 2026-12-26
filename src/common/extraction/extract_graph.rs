@@ -62,24 +62,26 @@ impl GraphExtraction {
             .iter()
             .filter(|diagnostic| {
                 selected_path_blockers.contains(diagnostic)
-                    || match diagnostic.kind() {
-                        ExtractionDiagnosticKind::ReadFile
-                        | ExtractionDiagnosticKind::ParseFile
-                        | ExtractionDiagnosticKind::MissingModule
-                        | ExtractionDiagnosticKind::ModuleCycle
-                        | ExtractionDiagnosticKind::InvalidPathAttribute => {
-                            includes_source(diagnostic.source())
+                    || !diagnostic.is_in_unreached_file()
+                        && match diagnostic.kind() {
+                            ExtractionDiagnosticKind::ReadFile
+                            | ExtractionDiagnosticKind::ParseFile
+                            | ExtractionDiagnosticKind::MissingModule
+                            | ExtractionDiagnosticKind::ModuleCycle
+                            | ExtractionDiagnosticKind::InvalidPathAttribute => {
+                                includes_source(diagnostic.source())
+                            }
+                            ExtractionDiagnosticKind::AmbiguousModule => {
+                                includes_source(diagnostic.source())
+                                    || diagnostic
+                                        .candidates()
+                                        .iter()
+                                        .any(|candidate| includes_source(candidate))
+                            }
+                            ExtractionDiagnosticKind::AmbiguousReference
+                            | ExtractionDiagnosticKind::UnknownReference
+                            | ExtractionDiagnosticKind::UnreachedFile => false,
                         }
-                        ExtractionDiagnosticKind::AmbiguousModule => {
-                            includes_source(diagnostic.source())
-                                || diagnostic
-                                    .candidates()
-                                    .iter()
-                                    .any(|candidate| includes_source(candidate))
-                        }
-                        ExtractionDiagnosticKind::AmbiguousReference
-                        | ExtractionDiagnosticKind::UnknownReference => false,
-                    }
             })
             .cloned()
             .collect::<Vec<_>>();
