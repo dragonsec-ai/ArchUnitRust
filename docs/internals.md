@@ -34,6 +34,24 @@ locations. The extractor understands Rust module layout, inline and outlined mod
 `#[path = "..."]`, `use`, `pub use`, `extern crate`, `mod`, qualified expression/type/pattern paths,
 impls, and qualified attribute or derive paths.
 
+Modules declared inside a macro call are part of the module tree. When the input of a
+module-level macro call declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the
+input is read as items of the calling module: the whole input when it parses as the contents of a
+file, inner attributes included, or else every brace-delimited group, which covers each branch of
+`cfg_if!`. Since `cfg` is not evaluated, every file that `cfg` can pick for a module is read: a
+second declaration under another `#[cfg]` or in a macro call, and each file named by
+`#[cfg_attr(..., path = "...")]`. Such an alternative file is read in its module, while paths to the
+module lead to the first file. A file named by `#[path]` declares its modules as its siblings, as
+rustc reads it. A declaration in a macro call whose file is missing is skipped, since the macro can
+drop it.
+
+A file that no `mod` declaration reaches, such as one declared by a `macro_rules!` transcriber, is
+read as the module its location names in the crate whose root directory is closest, preferring a
+library. Each such file gets an `unreached-file` diagnostic that says how it was read, or why it was
+not: no crate root owns its directory, its name is no module name, the module is already read from
+another file, a module around it does not parse, or the file itself does not parse. Diagnostics
+about these files never keep a rule from being checked.
+
 It also reads macro and attribute input, but only where it can read it reliably. A false dependency
 fails a correct project, so a construct that cannot be read reliably is skipped:
 
@@ -67,8 +85,8 @@ with the same source and target are merged while unioning their `ImportKind` val
 locations. Internal identifiers are stable workspace-relative paths with normalized separators.
 
 The analysis is deliberately syntax-based. It does not expand declarative or procedural macros,
-follow paths written inside string literals or `include!`d files, discover modules declared inside a
-macro call such as `cfg_if!`, inspect build-script-generated source, evaluate the active target's
+follow paths written inside string literals or `include!`d files, inspect build-script-generated
+source, evaluate the active target's
 `cfg` expressions, promise rust-analyzer semantic parity, or expose item-level architecture nodes.
 `cfg` branches are analyzed as a conservative union; non-fatal ambiguities remain available as
 `ExtractionDiagnostic` values.
