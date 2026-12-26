@@ -3,8 +3,8 @@ use crate::common::fluentapi::RuleRationale;
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        CheckOptions, ProjectLocator, RuleDescription, extract_graph_with_options,
-        gather_empty_test_violations, locate_project_from,
+        CheckOptions, EmptyTarget, EmptyTestViolation, ProjectLocator, RuleDescription,
+        extract_graph_with_options, gather_empty_test_violations, locate_project_from,
     },
     slices::{SliceProjection, gather_forbidden_slice_dependency_violations},
     violation::Violation,
@@ -114,6 +114,38 @@ impl Checkable for ForbiddenSliceDependencyCondition {
             );
             if let Some(violation) = empty.into_iter().next() {
                 return Ok(vec![Violation::from(violation)]);
+            }
+            // A misspelt slice name would make this rule pass without checking anything. The
+            // target may also name an external crate, as dependencies on crates outside the
+            // workspace keep the crate name as their slice.
+            if !options.allows_empty_tests() {
+                let external = project.external_crate_names();
+                let source_missing = !labels.contains(&self.source_slice);
+                let target_missing =
+                    !labels.contains(&self.target_slice) && !external.contains(&self.target_slice);
+                let mut missing = Vec::new();
+                if source_missing {
+                    missing.push(self.source_slice());
+                }
+                if target_missing && (self.target_slice != self.source_slice || !source_missing) {
+                    missing.push(self.target_slice());
+                }
+                let missing = missing
+                    .into_iter()
+                    .map(|name| {
+                        Violation::from(EmptyTestViolation::for_target(
+                            EmptyTarget::Slice {
+                                name: name.to_owned(),
+                                existing: labels.clone(),
+                            },
+                            self.projection().selectors().iter().cloned(),
+                            true,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    return Ok(missing);
+                }
             }
 
             let projected = self.projection().project(graph);

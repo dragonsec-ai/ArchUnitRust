@@ -402,6 +402,25 @@ impl CargoProject {
             .is_some_and(|identifier| self.source_exclusions.excludes_directory(&identifier))
     }
 
+    /// Returns the crate names that code in this workspace can name as external dependencies:
+    /// every dependency outside the workspace, under the name the code uses, and the sysroot
+    /// crates.
+    pub(crate) fn external_crate_names(&self) -> BTreeSet<String> {
+        let declared = self
+            .dependencies
+            .values()
+            .flatten()
+            .filter_map(|dependency| match &dependency.target {
+                CargoDependencyTarget::External(name) => Some(name.clone()),
+                CargoDependencyTarget::Internal(_) => None,
+            });
+        SYSROOT_CRATES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .chain(declared)
+            .collect()
+    }
+
     pub(crate) fn dependency_targets(
         &self,
         package: &str,
@@ -425,6 +444,9 @@ impl CargoProject {
             .collect()
     }
 }
+
+/// The crates that every Rust program can name without declaring them in `Cargo.toml`.
+const SYSROOT_CRATES: [&str; 5] = ["alloc", "core", "proc_macro", "std", "test"];
 
 fn comparable_path(path: &Path) -> PathBuf {
     match fs::canonicalize(path) {

@@ -74,10 +74,11 @@ Three rules keep projection deterministic:
 3. Dependencies within one layer, and dependencies with either endpoint outside every declared
    layer, are ignored.
 
-The last rule makes layers a policy over assigned components, not an implicit coverage check. A
-source layer named by a policy must have at least one assigned file. A layer whose matches all
-belong to earlier definitions is empty. Use `CheckOptions::with_allow_empty_tests(true)` to allow
-an empty policy source.
+The last rule makes layers a policy over assigned components, not an implicit coverage check. Every
+layer that a policy names, as source or as target, must have at least one assigned file: a
+misspelt target layer would make `may_not_depend_on_layers` pass without checking anything. A layer
+whose matches all belong to earlier definitions is empty. Use
+`CheckOptions::with_allow_empty_tests(true)` to allow an empty policy layer.
 
 ## Exclusions and inspection
 

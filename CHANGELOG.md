@@ -59,6 +59,12 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   README quickstart's `in_path("src/database/**")` covers `src/database.rs`, the module's file in
   the Rust 2018 layout. Paths to `crate::database` lead to that file, so the quickstart rule passed
   although handlers called the database. The `Compiled:` line shows the extra alternative.
+- The empty-selection guard also covers the target side of a rule. A dependency target selector
+  that matches no file, a layer that a policy names as target but that has no file, and a slice
+  name in `contain_dependency` that no file belongs to (or, for the target, no external crate has)
+  each fail with an empty-test violation whose new `target` field (`EmptyTarget`) says which
+  target matched nothing. Before, `should_not().depend_on_files().in_path("src/dbb/**")` passed
+  without checking anything. `CheckOptions::with_allow_empty_tests(true)` turns this check off too.
 
 ### Failure messages and evidence
 

@@ -187,8 +187,9 @@ definitions overlap, the first declared layer wins. Dependencies within one laye
 with either endpoint outside every declared layer are ignored.
 
 `may_not_depend_on_layers(&[...])` adds a blocklist. Blocklists are evaluated before allowlists, so
-one file edge produces at most one layer violation even when both policies reject it. Source layers
-used by a policy receive the same strict empty-selection guard as file rules.
+one file edge produces at most one layer violation even when both policies reject it. Every layer
+that a policy names, as source or as target, receives the same strict empty-selection guard as file
+rules.
 
 <a id="more-file-conditions"></a>
 
@@ -395,7 +396,8 @@ Suffix projections remove the Rust filename extension and choose the longest mat
 Internal self-edges and dependencies inside one slice are omitted. External Cargo dependencies keep
 their crate name as the target slice, so a rule can explicitly forbid `("api", "tokio")`. A slice
 definition that selects no internal files produces the universal empty-test violation unless
-`CheckOptions::with_allow_empty_tests(true)` is set.
+`CheckOptions::with_allow_empty_tests(true)` is set, and so does a slice name in
+`contain_dependency` that no file belongs to (or, for the target, no external crate has).
 
 PlantUML component diagrams can act as a dependency allowlist. The supported subset is intentionally
 line-based: `component [Name]`, `[A] -> [B]`, `[A] --> [B]`, apostrophe or `//` comments, and
@@ -552,7 +554,10 @@ globs: `*` stays within one path segment, while `**` crosses separators. Builder
 return values, so clone a partial builder when several rules share a scope.
 
 Every check is strict about stale selectors. A scope that selects no files returns an
-`EmptyTestViolation` instead of silently passing. Make an intentionally optional scope explicit:
+`EmptyTestViolation` instead of silently passing. The same holds for the other side of a rule: a
+dependency target selector, a target layer or a slice name that matches nothing fails with an empty
+target, because `should_not().depend_on_files().in_path("src/dbb/**")` would otherwise pass without
+checking anything. Make an intentionally optional scope explicit:
 
 ```rust,no_run
 use archunit::{CheckOptions, assert_passes, project_files};
@@ -835,8 +840,8 @@ integration tests. For a rule that checks a specific crate or workspace, pass it
 manifest to `project_files_in(path)`. [Running a rule](https://dragonsec-ai.github.io/ArchUnitRust/running.html)
 
 **Why does a rule fail after I rename a folder?** A selector that matches no files produces an
-`EmptyTestViolation`. Update the path or opt into empty matches for that specific rule if the folder
-is optional. [Fluent API grammar](#fluent-api-grammar)
+`EmptyTestViolation`, on the subject side and on the target side of the rule. Update the path or
+opt into empty matches for that specific rule if the folder is optional. [Fluent API grammar](#fluent-api-grammar)
 
 **How do I exclude generated files?** Attach an exclusion to the selector for the generated
 directory or filename. Other rules can still check those files. [Pattern exclusions](#pattern-exclusions)

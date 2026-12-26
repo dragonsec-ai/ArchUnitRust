@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     DependOnFileConditionBuilder,
-    file_rule_support::{empty_selection_violation, selected_nodes},
+    file_rule_support::{empty_selection_violation, empty_target_violations, selected_nodes},
 };
 
 /// Executable rule over dependencies between project files.
@@ -153,6 +153,15 @@ impl Checkable for DependOnFileCondition {
                 options,
             ) {
                 return Ok(vec![violation]);
+            }
+            let empty_targets = empty_target_violations(
+                extraction.graph(),
+                self.object_filters(),
+                self.is_negated(),
+                options,
+            );
+            if !empty_targets.is_empty() {
+                return Ok(empty_targets);
             }
 
             let edges = project_edges(extraction.graph(), per_internal_edge());
