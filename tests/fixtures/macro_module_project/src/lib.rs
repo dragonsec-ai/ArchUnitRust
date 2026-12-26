@@ -47,3 +47,14 @@ cfg_not_atomic! {
 cfg_loom! {
     mod loom_only;
 }
+
+#[cfg(unix)]
+#[path = "sys/unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "sys/windows.rs"]
+mod sys;
+
+#[cfg_attr(unix, path = "poll/epoll.rs")]
+#[cfg_attr(windows, path = "poll/iocp.rs")]
+mod poll;

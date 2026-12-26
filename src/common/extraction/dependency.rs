@@ -13,7 +13,8 @@ pub enum ExtractionDiagnosticKind {
     ParseFile,
     /// An outlined module declaration had no matching source file.
     MissingModule,
-    /// Both supported outlined module layouts matched one declaration.
+    /// Both supported outlined module layouts matched one declaration, or two declarations that
+    /// do not depend on `cfg` named different files for one module.
     AmbiguousModule,
     /// Following module declarations would revisit a file in the same module ancestry.
     ModuleCycle,

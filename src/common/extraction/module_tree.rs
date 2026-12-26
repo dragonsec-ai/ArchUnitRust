@@ -5,8 +5,8 @@ use std::{
 };
 
 use syn::{
-    Attribute, Expr, Item, ItemExternCrate, ItemMod, ItemUse, Lit, Meta, Visibility,
-    spanned::Spanned,
+    Attribute, Expr, Item, ItemExternCrate, ItemMod, ItemUse, Lit, Meta, Token, Visibility,
+    punctuated::Punctuated, spanned::Spanned,
 };
 
 use super::{
@@ -16,9 +16,9 @@ use super::{
     dependency::{LogicalModule, RawReference, ReferenceOrigin},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
     reference_visitor::{
-        VisitedReference, item_position, module_items_in_macro, references_in_attributes,
-        references_in_item, references_in_macro_call, written_extern_crate, written_use,
-        written_visibility,
+        VisitedReference, item_position, module_items_in_macro, nests_too_deeply,
+        references_in_attributes, references_in_item, references_in_macro_call,
+        written_extern_crate, written_use, written_visibility,
     },
     use_tree::flatten_use_tree,
 };
@@ -142,7 +142,8 @@ struct Declaration {
     line: Option<usize>,
     /// Whether the declaration is in the input of a macro call, as in `cfg_rt! { mod runtime; }`.
     in_macro: bool,
-    /// Whether the declaration depends on `cfg`, as it does in a macro call.
+    /// Whether the declaration or its file depends on `cfg`: it is in a macro call, carries a
+    /// `#[cfg]` attribute or picks its file with `#[cfg_attr(.., path = "..")]`.
     conditional: bool,
 }
 
@@ -445,10 +446,13 @@ impl ModuleExtractor<'_> {
             target: module.target.clone(),
             segments: child_segments,
         };
+        let conditional_paths = conditional_path_attributes(&item.attrs);
         let declaration = Declaration {
             line: Some(line),
             in_macro: context.in_macro(),
-            conditional: context.in_macro(),
+            conditional: context.in_macro()
+                || has_cfg_attribute(&item.attrs)
+                || !conditional_paths.is_empty(),
         };
 
         let path_attribute = self.path_attribute(&item.attrs, source, line);
@@ -485,37 +489,56 @@ impl ModuleExtractor<'_> {
             return;
         }
 
-        let candidates = match &path_attribute {
-            PathAttribute::Literal(relative) => {
-                let candidate = if context.inside_inline_module {
-                    module_directory.join(relative)
-                } else {
-                    source_path
-                        .parent()
-                        .map_or_else(|| relative.clone(), |parent| parent.join(relative))
-                };
-                vec![canonical_if_existing(candidate)]
-            }
+        // A file named by a `#[path]` attribute starts where the declaring file is, or the
+        // directory of the inline module around the declaration.
+        let attributed = |relative: &Path| {
+            let candidate = if context.inside_inline_module {
+                module_directory.join(relative)
+            } else {
+                source_path
+                    .parent()
+                    .map_or_else(|| relative.to_path_buf(), |parent| parent.join(relative))
+            };
+            canonical_if_existing(candidate)
+        };
+        let mut candidates = match &path_attribute {
+            PathAttribute::Literal(relative) => vec![attributed(relative)],
             PathAttribute::Absent | PathAttribute::Invalid => vec![
                 module_directory.join(format!("{name}.rs")),
                 module_directory.join(&name).join("mod.rs"),
             ],
         };
-        let files = candidates
+        let named_by_path_attribute = matches!(path_attribute, PathAttribute::Literal(_));
+        let matches = candidates
             .iter()
-            .filter_map(|candidate| self.module_file(candidate))
+            .filter_map(|candidate| self.module_file(candidate, named_by_path_attribute))
             .collect::<Vec<_>>();
-        if files.len() > 1 {
+        if matches.len() > 1 {
             self.push_module_reference(item, source, module, &child_module, context.origin);
             self.diagnostics.push(ExtractionDiagnostic::new(
                 source,
                 Some(line),
                 ExtractionDiagnosticKind::AmbiguousModule,
                 Some(name),
-                files.into_iter().map(|file| file.identifier).collect(),
+                matches.into_iter().map(|file| file.identifier).collect(),
                 None,
             ));
             return;
+        }
+        // Each `#[cfg_attr(.., path = "..")]` names the file for some `cfg`, so every file named
+        // is read, as are the files of every `cfg_if!` branch.
+        let mut files = matches;
+        for relative in &conditional_paths {
+            let candidate = attributed(relative);
+            if let Some(file) = self.module_file(&candidate, true) {
+                if !files
+                    .iter()
+                    .any(|known| known.identifier == file.identifier)
+                {
+                    files.push(file);
+                }
+            }
+            candidates.push(candidate);
         }
 
         let Some(first) = files.first() else {
@@ -567,12 +590,21 @@ impl ModuleExtractor<'_> {
 
     /// Returns the source file at `candidate`, with the directory its own `mod` declarations
     /// start from.
-    fn module_file(&self, candidate: &Path) -> Option<ModuleFile> {
+    fn module_file(&self, candidate: &Path, named_by_path_attribute: bool) -> Option<ModuleFile> {
         let identifier = self.available.get(candidate)?.clone();
+        // rustc reads a file named by a `#[path]` attribute like a `mod.rs` file, so the modules
+        // it declares are its siblings.
+        let module_directory = if named_by_path_attribute {
+            candidate
+                .parent()
+                .map_or_else(PathBuf::new, Path::to_path_buf)
+        } else {
+            module_directory_for_file(candidate)
+        };
         Some(ModuleFile {
             path: candidate.to_path_buf(),
             identifier,
-            module_directory: module_directory_for_file(candidate),
+            module_directory,
         })
     }
 
@@ -727,6 +759,55 @@ struct ModuleFile {
     identifier: String,
     /// The directory from which the `mod` declarations of the file start.
     module_directory: PathBuf,
+}
+
+fn has_cfg_attribute(attributes: &[Attribute]) -> bool {
+    attributes
+        .iter()
+        .any(|attribute| attribute.path().is_ident("cfg"))
+}
+
+/// Returns the files that `#[cfg_attr(predicate, path = "..")]` attributes name, also when
+/// `cfg_attr` attributes nest.
+fn conditional_path_attributes(attributes: &[Attribute]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for attribute in attributes {
+        if attribute.path().is_ident("cfg_attr") {
+            if let Meta::List(list) = &attribute.meta {
+                if nests_too_deeply(&list.tokens) {
+                    continue;
+                }
+                if let Ok(metas) =
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                {
+                    collect_conditional_paths(metas.iter().skip(1), &mut paths);
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn collect_conditional_paths<'a>(metas: impl Iterator<Item = &'a Meta>, paths: &mut Vec<PathBuf>) {
+    for meta in metas {
+        match meta {
+            Meta::NameValue(name_value) if name_value.path.is_ident("path") => {
+                if let Expr::Lit(expression) = &name_value.value {
+                    if let Lit::Str(path) = &expression.lit {
+                        paths.push(PathBuf::from(path.value()));
+                    }
+                }
+            }
+            Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                if let Ok(nested) =
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                {
+                    collect_conditional_paths(nested.iter().skip(1), paths);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn canonical_if_existing(path: PathBuf) -> PathBuf {
