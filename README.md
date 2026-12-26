@@ -221,6 +221,9 @@ let manageable_files = project_files().in_path("src/**").should().adhere_to(
 let _: [&dyn Checkable; 3] = [&services, &approved_crates, &manageable_files];
 ```
 
+An external module pattern can also name a module below a crate: `matching("std::fs")` covers
+`std::fs::read_to_string`, also where the code writes `fs::read_to_string` after `use std::fs;`.
+
 `FileInfo` exposes the normalized workspace-relative path, filename without extension, extension,
 containing directory, source text, and non-blank line count. Stored predicates are
 `Send + Sync + 'static`; captured configuration therefore needs owned, thread-safe values.

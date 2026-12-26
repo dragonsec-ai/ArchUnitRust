@@ -1,0 +1,10 @@
+[package]
+name = "archunit-external-module-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+memchr = "2"

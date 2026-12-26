@@ -99,6 +99,31 @@ impl Pattern {
         Self::compile(source, PatternSyntax::Glob, &body, options)
     }
 
+    /// Compiles a glob that matches paths into a crate, as `depend_on_external_modules` does.
+    ///
+    /// The glob matches the path it names and every path below it, so `std::fs` matches
+    /// `std::fs::read_to_string` and `std` matches every path into `std`. A leading or trailing
+    /// `::` is dropped, so `::std::fs` and `std::fs::` match what `std::fs` matches.
+    pub(crate) fn module_glob_with(
+        glob: impl AsRef<str>,
+        options: PatternOptions,
+    ) -> Result<Self, PatternError> {
+        let source = glob.as_ref();
+        let path = source.trim();
+        let path = path.strip_prefix("::").unwrap_or(path);
+        let path = path.strip_suffix("::").unwrap_or(path);
+        let normalized =
+            normalized_glob(path).map_err(|error| PatternError::new(source, error.message()))?;
+        let body =
+            glob_to_regex(&normalized).map_err(|message| PatternError::new(source, message))?;
+        Self::compile(
+            source,
+            PatternSyntax::Glob,
+            &format!("{body}(?:::.*)?"),
+            options,
+        )
+    }
+
     /// Compiles a regular expression with complete-candidate matching.
     pub fn regex(expression: impl AsRef<str>) -> Result<Self, PatternError> {
         Self::regex_with(expression, PatternOptions::default())

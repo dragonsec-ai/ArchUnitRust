@@ -173,9 +173,23 @@ fn format_external_module_dependency(
 ) -> TestViolation {
     let edge = &violation.dependency;
     let relationship = if violation.is_negated {
+        let modules = if violation.forbidden_modules.is_empty() {
+            vec![format!("'{}'", edge.target_label)]
+        } else {
+            violation
+                .forbidden_modules
+                .iter()
+                .map(|module| format!("'{module}'"))
+                .collect()
+        };
+        let modules = match modules.as_slice() {
+            [single] => format!("module {single}"),
+            [init @ .., last] => format!("modules {} and {last}", init.join(", ")),
+            [] => String::new(),
+        };
         format!(
-            "File '{}' depends on forbidden external module '{}'.",
-            edge.source_label, edge.target_label
+            "File '{}' depends on forbidden external {modules}.",
+            edge.source_label
         )
     } else {
         format!(

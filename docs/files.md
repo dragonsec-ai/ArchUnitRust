@@ -60,7 +60,10 @@ implicitly exempt; list every permitted area deliberately.
 
 ## External crates
 
-External rules inspect crate names as Rust code sees them. Repeated `matching` calls are OR
+External rules judge each reference into another crate by the path it names there, starting with
+the crate's name as Rust code sees it. A pattern matches the path it names and every path below
+it: `std` covers everything in `std`, and `std::fs` covers `std::fs::read_to_string`, also where
+the code writes `fs::read_to_string` after `use std::fs;`. Repeated `matching` calls are OR
 alternatives:
 
 ```rust
@@ -77,8 +80,27 @@ let rule = project_files()
 let _: &dyn Checkable = &rule;
 ```
 
-Use `should_not()` for a denylist instead. Cargo renames matter: a dependency renamed in
-`Cargo.toml` is matched by the name available to source code.
+Use `should_not()` for a denylist instead. A denylist failure lists the references into the
+forbidden modules and names those modules; an allowlist failure lists the references that no
+pattern allows:
+
+```rust
+use archunit::{Checkable, project_files};
+
+let no_io = project_files()
+    .in_path("src/domain/**")
+    .should_not()
+    .depend_on_external_modules()
+    .matching("std::fs")
+    .matching("std::net");
+
+let _: &dyn Checkable = &no_io;
+```
+
+Cargo renames matter: a dependency renamed in `Cargo.toml` is matched by the name available to
+source code. When imports for different `cfg`s lead one name to different paths, such as
+`std::os::unix` and `std::os::windows`, a reference through it is matched by the part the paths
+share, `std::os`.
 
 ## Cycles
 

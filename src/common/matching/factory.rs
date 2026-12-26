@@ -100,6 +100,15 @@ impl RegexFactory {
         self.matcher(source, PatternTarget::Path)
     }
 
+    /// Matches a pattern against a path into a crate, such as `std::fs::read_to_string`. A glob
+    /// also matches every path below the one it names, so `std::fs` matches that path.
+    pub(crate) fn module_path_matcher(
+        &self,
+        source: impl Into<PatternSpec>,
+    ) -> Result<Filter, PatternError> {
+        self.matcher(source, PatternTarget::ModulePath)
+    }
+
     /// Matches a pattern against an unqualified Rust type name.
     pub fn type_name_matcher(
         &self,
@@ -131,11 +140,16 @@ impl RegexFactory {
     }
 
     /// Compiles one pattern for the candidate it is matched against. A glob for complete paths
-    /// reads a trailing `/` as the directory it names.
+    /// reads a trailing `/` as the directory it names, and a glob for a path into a crate also
+    /// matches the paths below it.
     fn compile_for(&self, source: &str, target: PatternTarget) -> Result<Pattern, PatternError> {
-        if self.options.syntax == PatternSyntax::Glob && target == PatternTarget::Path {
+        if self.options.syntax == PatternSyntax::Glob {
             let options = PatternOptions::new().case_insensitive(self.options.case_insensitive);
-            return Pattern::path_glob_with(source, options);
+            match target {
+                PatternTarget::Path => return Pattern::path_glob_with(source, options),
+                PatternTarget::ModulePath => return Pattern::module_glob_with(source, options),
+                _ => {}
+            }
         }
         self.compile(source)
     }

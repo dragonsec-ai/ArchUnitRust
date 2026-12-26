@@ -123,12 +123,15 @@ pub(crate) fn extract_graph_uncached(
 
     edges.extend(dependencies.references().iter().filter_map(|reference| {
         reference.target().map(|target| {
-            let location = DependencyLocation::new(
+            let mut location = DependencyLocation::new(
                 reference.line(),
                 reference.column(),
                 reference.kind(),
                 reference.written(),
             );
+            if let Some(path) = reference.external_path() {
+                location = location.with_external_path(path);
+            }
             Edge::new(
                 reference.source(),
                 target.as_str(),

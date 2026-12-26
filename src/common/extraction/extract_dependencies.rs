@@ -66,13 +66,14 @@ pub(crate) fn extract_dependencies_from_sources(
                 }
             });
         if !candidates.is_empty() {
-            candidates.retain(|candidate| {
+            candidates.retain(|candidate, _| {
                 candidate.is_external() || !project.excludes_source(candidate.as_str())
             });
             if candidates.is_empty() {
                 continue;
             }
         }
+        let mut external_path = None;
         let target = match candidates.len() {
             // A transcriber path that names nothing of the defining crate resolves where the
             // macro is called, so it is no dependency of the file that defines the macro.
@@ -95,7 +96,10 @@ pub(crate) fn extract_dependencies_from_sources(
                 }
                 None
             }
-            1 => candidates.into_iter().next(),
+            1 => candidates.into_iter().next().map(|(target, paths)| {
+                external_path = common_path(&paths);
+                target
+            }),
             _ => {
                 diagnostics.push(ExtractionDiagnostic::new(
                     reference.source.clone(),
@@ -103,7 +107,7 @@ pub(crate) fn extract_dependencies_from_sources(
                     ExtractionDiagnosticKind::AmbiguousReference,
                     Some(reference.rendered_path()),
                     candidates
-                        .into_iter()
+                        .into_keys()
                         .map(|candidate| candidate.as_str().to_owned())
                         .collect(),
                     None,
@@ -111,17 +115,19 @@ pub(crate) fn extract_dependencies_from_sources(
                 None
             }
         };
-        references.push(
-            DependencyReference::new(
-                reference.source.clone(),
-                reference.rendered_path(),
-                target,
-                reference.kind,
-                reference.line,
-                reference.column,
-            )
-            .with_written(reference.written.clone()),
-        );
+        let mut dependency = DependencyReference::new(
+            reference.source.clone(),
+            reference.rendered_path(),
+            target,
+            reference.kind,
+            reference.line,
+            reference.column,
+        )
+        .with_written(reference.written.clone());
+        if let Some(path) = external_path {
+            dependency = dependency.with_external_path(path);
+        }
+        references.push(dependency);
     }
 
     SourceDependencies {
@@ -137,6 +143,8 @@ type AliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 type CargoAliasMap = BTreeMap<AliasKey, BTreeSet<AliasTarget>>;
 /// The root module of each crate that was read, by the file of the root.
 type CrateRoots = BTreeMap<String, LogicalModule>;
+/// What a reference may lead to. An external crate comes with each path into it that leads there.
+type Candidates = BTreeMap<DependencyTarget, BTreeSet<Vec<String>>>;
 
 /// What a path is resolved against.
 struct Workspace<'a> {
@@ -161,16 +169,52 @@ fn crate_roots(index: &BTreeMap<LogicalModule, String>) -> CrateRoots {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum AliasTarget {
     Internal(InternalResolution),
-    Cargo(DependencyTarget),
+    /// The root file of a crate of the workspace whose modules were not read.
+    CrateRoot(String),
+    /// A path into a crate outside the workspace, from the name the code uses for the crate on,
+    /// such as `std::fs`.
+    External(Vec<String>),
 }
 
 impl AliasTarget {
+    /// Returns how many segments the path to the target has.
+    fn path_len(&self) -> usize {
+        match self {
+            Self::Internal(target) => target.module.segments.len() + target.tail.len(),
+            Self::CrateRoot(_) => 0,
+            Self::External(path) => path.len(),
+        }
+    }
+
     fn follow(&self, reference: &RawReference, index: &BTreeMap<LogicalModule, String>) -> Self {
         match self {
             Self::Internal(target) => Self::Internal(resolve_from_alias(reference, target, index)),
-            Self::Cargo(target) => Self::Cargo(target.clone()),
+            Self::CrateRoot(root) => Self::CrateRoot(root.clone()),
+            // `fs::read` after `use std::fs;` names `std::fs::read`.
+            Self::External(path) => Self::External(
+                path.iter()
+                    .chain(reference.segments.iter().skip(1))
+                    .cloned()
+                    .collect(),
+            ),
         }
     }
+}
+
+/// Returns the part that all paths into one external crate share, such as `std::os` for
+/// `std::os::unix::raw` and `std::os::windows::raw`, which imports for different `cfg`s lead to.
+fn common_path(paths: &BTreeSet<Vec<String>>) -> Option<String> {
+    let mut paths = paths.iter();
+    let mut common = paths.next()?.as_slice();
+    for path in paths {
+        let shared = common
+            .iter()
+            .zip(path)
+            .take_while(|(left, right)| left == right)
+            .count();
+        common = &common[..shared];
+    }
+    (!common.is_empty()).then(|| common.join("::"))
 }
 
 fn collect_cargo_aliases(
@@ -192,6 +236,9 @@ fn collect_cargo_aliases(
         let Some(binding) = &reference.binding else {
             continue;
         };
+        if names_its_own_crate(reference, binding) {
+            continue;
+        }
         let targets = direct_cargo_targets(reference, &workspace);
         if !targets.is_empty() {
             aliases
@@ -203,12 +250,27 @@ fn collect_cargo_aliases(
     aliases
 }
 
+/// Returns whether an import binds the name of the crate its path starts with, as
+/// `use memchr::memchr;` does. Such an import names an item of the crate, mostly a function or a
+/// macro, while a longer path that starts with the name, such as `memchr::memmem::find`, names the
+/// crate: a binding in the type namespace would make that path ambiguous. So the import adds no
+/// alias, and the paths resolve from the crate.
+fn names_its_own_crate(reference: &RawReference, binding: &str) -> bool {
+    reference.segments.len() > 1 && reference.segments[0] == binding
+}
+
+/// The most segments that a path followed through imports may reach, and the most targets that
+/// one import may have. Import cycles, which only code that does not compile can contain, would
+/// otherwise make paths grow, and their number multiply, without end.
+const MAX_ALIAS_PATH_SEGMENTS: usize = 64;
+const MAX_ALIAS_TARGETS: usize = 32;
+
 fn classification_candidates(
     reference: &RawReference,
     workspace: &Workspace<'_>,
     aliases: &AliasMap,
     mut observe_unresolved_tail: impl FnMut(&InternalResolution),
-) -> BTreeSet<DependencyTarget> {
+) -> Candidates {
     let index = workspace.index;
     let alias_candidates =
         classified_alias_candidates(reference, index, aliases, &mut observe_unresolved_tail);
@@ -216,25 +278,63 @@ fn classification_candidates(
         return alias_candidates;
     }
 
-    let mut candidates = BTreeSet::new();
+    let mut candidates = Candidates::new();
     for resolution in direct_internal_matches(reference, index) {
-        candidates.insert(internal_target(
-            resolution,
+        candidates
+            .entry(internal_target(
+                resolution,
+                index,
+                aliases,
+                &mut observe_unresolved_tail,
+            ))
+            .or_default();
+    }
+    for target in direct_cargo_targets(reference, workspace) {
+        insert_candidate(
+            &mut candidates,
+            target,
             index,
             aliases,
             &mut observe_unresolved_tail,
-        ));
-    }
-    for target in direct_cargo_targets(reference, workspace) {
-        candidates.insert(match target {
-            AliasTarget::Internal(resolution) => {
-                internal_target(resolution, index, aliases, &mut observe_unresolved_tail)
-            }
-            AliasTarget::Cargo(target) => target,
-        });
+        );
     }
 
     candidates
+}
+
+/// Adds what an import or a Cargo dependency name leads to.
+fn insert_candidate(
+    candidates: &mut Candidates,
+    target: AliasTarget,
+    index: &BTreeMap<LogicalModule, String>,
+    aliases: &AliasMap,
+    observe_unresolved_tail: &mut impl FnMut(&InternalResolution),
+) {
+    match target {
+        AliasTarget::Internal(resolution) => {
+            candidates
+                .entry(internal_target(
+                    resolution,
+                    index,
+                    aliases,
+                    observe_unresolved_tail,
+                ))
+                .or_default();
+        }
+        AliasTarget::CrateRoot(root) => {
+            candidates
+                .entry(DependencyTarget::Internal(root))
+                .or_default();
+        }
+        AliasTarget::External(path) => {
+            if let Some(name) = path.first() {
+                candidates
+                    .entry(DependencyTarget::External(name.clone()))
+                    .or_default()
+                    .insert(path);
+            }
+        }
+    }
 }
 
 /// Returns the file that defines what `resolution` leads to, after following re-exports.
@@ -256,26 +356,28 @@ fn classified_alias_candidates(
     index: &BTreeMap<LogicalModule, String>,
     aliases: &AliasMap,
     mut observe_unresolved_tail: impl FnMut(&InternalResolution),
-) -> BTreeSet<DependencyTarget> {
-    referenced_alias(reference)
+) -> Candidates {
+    let mut candidates = Candidates::new();
+    let targets = referenced_alias(reference)
         .and_then(|key| aliases.get(&key))
         .into_iter()
-        .flatten()
-        .map(|target| match target {
-            AliasTarget::Internal(target) => internal_target(
-                resolve_from_alias(reference, target, index),
-                index,
-                aliases,
-                &mut observe_unresolved_tail,
-            ),
-            AliasTarget::Cargo(target) => target.clone(),
-        })
-        .collect()
+        .flatten();
+    for target in targets {
+        insert_candidate(
+            &mut candidates,
+            target.follow(reference, index),
+            index,
+            aliases,
+            &mut observe_unresolved_tail,
+        );
+    }
+    candidates
 }
 
 /// Resolves a path whose first segment names a Cargo dependency. A path into another crate of the
 /// workspace leads to the module it names there, as `kernel::telemetry::emit` leads to the file
-/// of `kernel::telemetry`.
+/// of `kernel::telemetry`. A path into a crate outside the workspace keeps all its segments, so
+/// that a rule can match a module below the crate, such as `std::fs`.
 fn direct_cargo_targets(
     reference: &RawReference,
     workspace: &Workspace<'_>,
@@ -309,11 +411,13 @@ fn direct_cargo_targets(
                         reference.segments[1..].to_vec(),
                     ))
                 }
-                None => AliasTarget::Cargo(DependencyTarget::Internal(root)),
+                None => AliasTarget::CrateRoot(root),
             },
-            CargoDependencyTarget::External(target) => {
-                AliasTarget::Cargo(DependencyTarget::External(target))
-            }
+            CargoDependencyTarget::External(name) => AliasTarget::External(
+                std::iter::once(name)
+                    .chain(reference.segments[1..].iter().cloned())
+                    .collect(),
+            ),
         })
         .collect()
 }
@@ -360,7 +464,10 @@ fn collect_aliases(
                 pending.push_back((binding, AliasTarget::Internal(target)));
             }
             (None, _) if is_import => {
-                if let Some(prefix) = referenced_alias(reference) {
+                // An import never resolves through itself, as `use memchr::memchr;` would.
+                if let Some(prefix) =
+                    referenced_alias(reference).filter(|prefix| *prefix != binding)
+                {
                     dependent_imports
                         .entry(prefix)
                         .or_default()
@@ -374,16 +481,16 @@ fn collect_aliases(
     let mut aliases = AliasMap::new();
     while let Some((binding, target)) = pending.pop_front() {
         // Propagate each binding and target pair once, including through cyclic imports.
-        if !aliases
-            .entry(binding.clone())
-            .or_default()
-            .insert(target.clone())
-        {
+        let targets = aliases.entry(binding.clone()).or_default();
+        if targets.len() >= MAX_ALIAS_TARGETS || !targets.insert(target.clone()) {
             continue;
         }
         if let Some(imports) = dependent_imports.get(&binding) {
             for (reference, dependent) in imports {
-                pending.push_back((dependent.clone(), target.follow(reference, index)));
+                let followed = target.follow(reference, index);
+                if followed.path_len() <= MAX_ALIAS_PATH_SEGMENTS {
+                    pending.push_back((dependent.clone(), followed));
+                }
             }
         }
     }
@@ -439,7 +546,7 @@ fn resolve_reference(
                 .iter()
                 .filter_map(|target| match target.follow(reference, index) {
                     AliasTarget::Internal(target) => Some(follow_reexports(target, index, aliases)),
-                    AliasTarget::Cargo(_) => None,
+                    AliasTarget::CrateRoot(_) | AliasTarget::External(_) => None,
                 });
         return outcome_from_candidates(candidates.collect());
     }
@@ -669,7 +776,7 @@ mod tests {
 
     use super::{
         AliasMap, AliasTarget, CargoAliasMap, ResolutionOutcome, classified_alias_candidates,
-        collect_aliases, resolve_reference,
+        collect_aliases, common_path, resolve_reference,
     };
     use crate::common::extraction::{
         DependencyTarget, ImportKind,
@@ -1126,10 +1233,9 @@ mod tests {
             alias(current.clone(), "binding"),
             use_alias(current.clone(), &["crate", "sibling"], "binding"),
         ];
-        let serde = DependencyTarget::External("serde".into());
         let cargo = CargoAliasMap::from([(
             (current.clone(), "binding".into()),
-            BTreeSet::from([AliasTarget::Cargo(serde.clone())]),
+            BTreeSet::from([AliasTarget::External(vec!["serde".into()])]),
         )]);
         let index = index();
         let aliases = collect_aliases(&declarations, &index, cargo);
@@ -1142,11 +1248,113 @@ mod tests {
 
         assert_eq!(
             candidates,
-            BTreeSet::from([
-                DependencyTarget::Internal("src/api.rs".into()),
-                DependencyTarget::Internal("src/sibling.rs".into()),
-                serde,
+            BTreeMap::from([
+                (
+                    DependencyTarget::Internal("src/api.rs".into()),
+                    BTreeSet::new()
+                ),
+                (
+                    DependencyTarget::Internal("src/sibling.rs".into()),
+                    BTreeSet::new()
+                ),
+                (
+                    DependencyTarget::External("serde".into()),
+                    BTreeSet::from([path(&["serde", "api", "Model"])]),
+                ),
             ])
         );
+    }
+
+    fn path(segments: &[&str]) -> Vec<String> {
+        segments.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_import_never_resolves_through_itself() {
+        let current = module("lib", &["consumer"]);
+        let import = use_alias(current.clone(), &["memchr", "memchr"], "memchr");
+        let cargo = CargoAliasMap::from([(
+            (current.clone(), "memchr".into()),
+            BTreeSet::from([AliasTarget::External(path(&["memchr", "memchr"]))]),
+        )]);
+
+        assert!(super::names_its_own_crate(&import, "memchr"));
+        assert!(!super::names_its_own_crate(
+            &use_alias(current.clone(), &["memchr"], "memchr"),
+            "memchr"
+        ));
+        let aliases = collect_aliases(&[import], &index(), cargo);
+        assert_eq!(aliases[&(current, "memchr".to_owned())].len(), 1);
+    }
+
+    #[test]
+    fn paths_followed_around_an_import_cycle_stop_growing() {
+        let current = module("lib", &["consumer"]);
+        let declarations = [
+            use_alias(current.clone(), &["left", "x"], "right"),
+            use_alias(current.clone(), &["right", "y"], "left"),
+        ];
+        let cargo = CargoAliasMap::from([(
+            (current.clone(), "left".into()),
+            BTreeSet::from([AliasTarget::External(path(&["serde"]))]),
+        )]);
+
+        let aliases = collect_aliases(&declarations, &index(), cargo);
+
+        let right = &aliases[&(current, "right".to_owned())];
+        assert!(right.contains(&AliasTarget::External(path(&["serde", "x"]))));
+        assert!(right.len() <= super::MAX_ALIAS_TARGETS);
+        assert!(
+            right
+                .iter()
+                .all(|target| target.path_len() <= super::MAX_ALIAS_PATH_SEGMENTS)
+        );
+    }
+
+    #[test]
+    fn keeps_the_path_into_an_external_crate_through_imports() {
+        let current = module("lib", &["consumer"]);
+        let cargo = CargoAliasMap::from([
+            (
+                (current.clone(), "fs".into()),
+                BTreeSet::from([AliasTarget::External(path(&["std", "fs"]))]),
+            ),
+            (
+                (current.clone(), "os".into()),
+                BTreeSet::from([
+                    AliasTarget::External(path(&["std", "os", "unix"])),
+                    AliasTarget::External(path(&["std", "os", "windows"])),
+                ]),
+            ),
+        ]);
+        let index = index();
+        let aliases = collect_aliases(&[], &index, cargo);
+        let read = classified_alias_candidates(
+            &reference(current.clone(), &["fs", "read_to_string"]),
+            &index,
+            &aliases,
+            |_| {},
+        );
+        let raw = classified_alias_candidates(
+            &reference(current, &["os", "raw", "c_int"]),
+            &index,
+            &aliases,
+            |_| {},
+        );
+        let std = DependencyTarget::External("std".into());
+
+        assert_eq!(
+            read,
+            BTreeMap::from([(
+                std.clone(),
+                BTreeSet::from([path(&["std", "fs", "read_to_string"])])
+            )])
+        );
+        assert_eq!(
+            common_path(&read[&std]).as_deref(),
+            Some("std::fs::read_to_string")
+        );
+        // One import for each `cfg`: the path is certain only as far as both imports agree.
+        assert_eq!(common_path(&raw[&std]).as_deref(), Some("std::os"));
     }
 }

@@ -72,6 +72,17 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
   `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow
   that crate's own re-exports, as within one crate.
+- External module patterns match below the crate. Each reference into an external crate keeps
+  the path it names there, such as `std::fs::read_to_string`, also when the code writes
+  `fs::read_to_string` after `use std::fs;`, and a pattern matches the path it names and every
+  path below it. `should_not().depend_on_external_modules().matching("std::fs")` never matched
+  anything before, so it passed whatever the code did, and an allowlist such as
+  `matching("std::collections")` rejected every use of `std`. A violation lists only the
+  references that fail the rule, and a denylist failure names the forbidden module
+  (`depends on forbidden external module 'std::fs'`). A leading or trailing `::` in a pattern is
+  dropped. `DependencyLocation::external_path`, `DependencyReference::external_path`,
+  `ExternalModuleDependencyViolation::forbidden_modules` and `PatternTarget::ModulePath` expose
+  the paths and patterns.
 - Code that production targets compile only for tests is left out by default: items under
   `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
   and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`
