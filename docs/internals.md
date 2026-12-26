@@ -52,6 +52,15 @@ not: no crate root owns its directory, its name is no module name, the module is
 another file, a module around it does not parse, or the file itself does not parse. Diagnostics
 about these files never keep a rule from being checked.
 
+A path that leads to an import of its module follows the import. After
+`pub use crate::infra::db::Database;` in the crate root, `crate::Database` leads to `infra/db.rs`,
+the file that defines `Database`, so a facade cannot hide a dependency. Only imports of names in
+the same crate are followed. A re-export of another crate's name, such as `pub use reqwest::Client;`
+or `pub extern crate grep_matcher as matcher;`, keeps the dependency on the re-exporting file, the
+crate's facade. So do a glob import, which binds no name, and an import with one target for each
+`cfg`. The imported name stays part of the path, so `Client::new` after `use crate::api::Client;`
+cannot lead to a module `api::new`.
+
 It also reads macro and attribute input, but only where it can read it reliably. A false dependency
 fails a correct project, so a construct that cannot be read reliably is skipped:
 

@@ -357,10 +357,22 @@ impl RawReference {
     }
 }
 
+/// The module of the workspace that a path leads to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct InternalResolution {
+    /// The file of the module.
     pub source: String,
-    pub module_segments: Vec<String>,
+    /// The module, in the crate where the path was resolved.
+    pub module: LogicalModule,
+    /// The segments of the path after the module, such as the name of an item.
+    pub tail: Vec<String>,
+}
+
+impl InternalResolution {
+    /// Returns whether the path goes on after the module.
+    pub fn has_tail(&self) -> bool {
+        !self.tail.is_empty()
+    }
 }
 
 #[cfg(test)]

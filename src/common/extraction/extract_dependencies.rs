@@ -52,11 +52,7 @@ pub(crate) fn extract_dependencies_from_sources(
                 if raw.unparsed_modules.is_empty() {
                     return;
                 }
-                let module = LogicalModule {
-                    segments: resolution.module_segments.clone(),
-                    ..reference.module.clone()
-                };
-                if let Some(diagnostic) = raw.unparsed_modules.get(&module) {
+                if let Some(diagnostic) = raw.unparsed_modules.get(&resolution.module) {
                     path_blockers
                         .entry(reference.source.clone())
                         .or_default()
@@ -143,9 +139,7 @@ enum AliasTarget {
 impl AliasTarget {
     fn follow(&self, reference: &RawReference, index: &BTreeMap<LogicalModule, String>) -> Self {
         match self {
-            Self::Internal(target) => {
-                Self::Internal(resolve_from_alias(reference, target, index).0)
-            }
+            Self::Internal(target) => Self::Internal(resolve_from_alias(reference, target, index)),
             Self::Cargo(target) => Self::Cargo(target.clone()),
         }
     }
@@ -185,8 +179,9 @@ fn classification_candidates(
     }
 
     let mut candidates = BTreeSet::new();
-    for (resolution, has_unresolved_tail) in direct_internal_matches(reference, index) {
-        if has_unresolved_tail {
+    for resolution in direct_internal_matches(reference, index) {
+        let resolution = follow_reexports(resolution, index, aliases);
+        if resolution.has_tail() {
             observe_unresolved_tail(&resolution);
         }
         candidates.insert(DependencyTarget::Internal(resolution.source));
@@ -208,9 +203,9 @@ fn classified_alias_candidates(
         .flatten()
         .map(|target| match target {
             AliasTarget::Internal(target) => {
-                let (resolution, has_unresolved_tail) =
-                    resolve_from_alias(reference, target, index);
-                if has_unresolved_tail {
+                let resolution =
+                    follow_reexports(resolve_from_alias(reference, target, index), index, aliases);
+                if resolution.has_tail() {
                     observe_unresolved_tail(&resolution);
                 }
                 DependencyTarget::Internal(resolution.source)
@@ -276,7 +271,7 @@ fn collect_aliases(
             continue;
         };
         let binding = (reference.module.clone(), binding.clone());
-        let mut matches = direct_internal_matches(reference, index).into_keys();
+        let mut matches = direct_internal_matches(reference, index).into_iter();
         match (matches.next(), matches.next()) {
             (Some(target), None) => {
                 if self_crate_alias && reference.module.segments.is_empty() {
@@ -365,7 +360,7 @@ fn resolve_reference(
             targets
                 .iter()
                 .filter_map(|target| match target.follow(reference, index) {
-                    AliasTarget::Internal(target) => Some(target),
+                    AliasTarget::Internal(target) => Some(follow_reexports(target, index, aliases)),
                     AliasTarget::Cargo(_) => None,
                 });
         return outcome_from_candidates(candidates.collect());
@@ -373,7 +368,8 @@ fn resolve_reference(
 
     outcome_from_candidates(
         direct_internal_matches(reference, index)
-            .into_keys()
+            .into_iter()
+            .map(|resolution| follow_reexports(resolution, index, aliases))
             .collect(),
     )
 }
@@ -381,15 +377,15 @@ fn resolve_reference(
 fn direct_internal_matches(
     reference: &RawReference,
     index: &BTreeMap<LogicalModule, String>,
-) -> BTreeMap<InternalResolution, bool> {
+) -> BTreeSet<InternalResolution> {
     if reference.leading_colon || reference.segments.is_empty() {
-        return BTreeMap::new();
+        return BTreeSet::new();
     }
 
-    let mut candidates = BTreeMap::new();
-    let mut add = |matched| {
-        if let Some((resolution, has_unresolved_tail)) = matched {
-            *candidates.entry(resolution).or_default() |= has_unresolved_tail;
+    let mut candidates = BTreeSet::new();
+    let mut add = |matched: Option<InternalResolution>| {
+        if let Some(resolution) = matched {
+            candidates.insert(resolution);
         }
     };
     match reference.segments[0].as_str() {
@@ -466,15 +462,78 @@ fn direct_internal_matches(
     candidates
 }
 
+/// Resolves a path whose first segment is an import, from what the import names. The imported
+/// item stays part of the path, so `Client::new` after `use crate::api::Client;` cannot lead to a
+/// module `api::new`.
 fn resolve_from_alias(
     reference: &RawReference,
     alias: &InternalResolution,
     index: &BTreeMap<LogicalModule, String>,
-) -> (InternalResolution, bool) {
-    let mut path = alias.module_segments.clone();
+) -> InternalResolution {
+    let mut path = alias.module.segments.clone();
+    path.extend(alias.tail.iter().cloned());
     path.extend(reference.segments.iter().skip(1).cloned());
-    longest_prefix(index, &reference.module, &path, alias.module_segments.len())
-        .unwrap_or_else(|| (alias.clone(), path.len() > alias.module_segments.len()))
+    resolve_in_module(index, alias, path)
+}
+
+/// Resolves `path`, written from the crate root of `base`'s crate, to its longest prefix that is
+/// a module, but no shorter than `base`'s module.
+fn resolve_in_module(
+    index: &BTreeMap<LogicalModule, String>,
+    base: &InternalResolution,
+    path: Vec<String>,
+) -> InternalResolution {
+    let minimum = base.module.segments.len();
+    longest_prefix(index, &base.module, &path, minimum).unwrap_or_else(|| InternalResolution {
+        source: base.source.clone(),
+        module: base.module.clone(),
+        tail: path[minimum..].to_vec(),
+    })
+}
+
+/// Follows imports from the module that a path leads to while the rest of the path names one of
+/// them, so that `crate::Database` after `pub use crate::infra::db::Database;` in the crate root
+/// leads to `infra/db.rs`, the file that defines `Database`.
+///
+/// Only an import of something in the same crate is followed. A re-export of another crate's
+/// item, such as `pub use reqwest::Client;` or `pub extern crate grep_matcher as matcher;`, keeps
+/// the path at the re-exporting module, the crate's facade. So does an import with more than one
+/// target, such as one for each `cfg`, and a glob import, which binds no name.
+fn follow_reexports(
+    mut resolution: InternalResolution,
+    index: &BTreeMap<LogicalModule, String>,
+    aliases: &AliasMap,
+) -> InternalResolution {
+    let mut followed = BTreeSet::new();
+    while let Some(name) = resolution.tail.first() {
+        let key = (resolution.module.clone(), name.clone());
+        let Some(targets) = aliases.get(&key) else {
+            break;
+        };
+        let mut targets = targets.iter();
+        let (Some(AliasTarget::Internal(target)), None) = (targets.next(), targets.next()) else {
+            break;
+        };
+        if !same_crate(&target.module, &resolution.module) || !followed.insert(key) {
+            break;
+        }
+        let mut path = target.module.segments.clone();
+        path.extend(target.tail.iter().cloned());
+        path.extend(resolution.tail[1..].iter().cloned());
+        let next = resolve_in_module(index, target, path);
+        if next == resolution {
+            break;
+        }
+        resolution = next;
+    }
+    resolution
+}
+
+/// Returns whether two modules belong to the same crate.
+fn same_crate(left: &LogicalModule, right: &LogicalModule) -> bool {
+    left.package == right.package
+        && left.target == right.target
+        && left.dependency_scope == right.dependency_scope
 }
 
 fn longest_prefix(
@@ -482,23 +541,20 @@ fn longest_prefix(
     context: &LogicalModule,
     path: &[String],
     minimum_length: usize,
-) -> Option<(InternalResolution, bool)> {
+) -> Option<InternalResolution> {
     for length in (minimum_length..=path.len()).rev() {
-        let segments = path[..length].to_vec();
-        let key = LogicalModule {
+        let module = LogicalModule {
             package: context.package.clone(),
             dependency_scope: context.dependency_scope,
             target: context.target.clone(),
-            segments: segments.clone(),
+            segments: path[..length].to_vec(),
         };
-        if let Some(source) = index.get(&key) {
-            return Some((
-                InternalResolution {
-                    source: source.clone(),
-                    module_segments: segments,
-                },
-                length < path.len(),
-            ));
+        if let Some(source) = index.get(&module) {
+            return Some(InternalResolution {
+                source: source.clone(),
+                module,
+                tail: path[length..].to_vec(),
+            });
         }
     }
     None
@@ -632,7 +688,43 @@ mod tests {
         };
 
         assert_eq!(found.source, "src/api/model.rs");
-        assert_eq!(found.module_segments, ["api", "model"]);
+        assert_eq!(found.module.segments, ["api", "model"]);
+    }
+
+    #[test]
+    fn follows_a_re_export_only_while_it_has_one_target() {
+        let index = index();
+        let root = module("lib", &[]);
+        let single = [use_alias(
+            root.clone(),
+            &["crate", "api", "model", "User"],
+            "User",
+        )];
+        let reference = reference(module("lib", &["consumer"]), &["crate", "User"]);
+
+        let ResolutionOutcome::Found(found) = resolve_reference(
+            &reference,
+            &index,
+            &collect_internal_aliases(&single, &index),
+        ) else {
+            panic!("the re-exported name should resolve uniquely");
+        };
+        assert_eq!(found.source, "src/api/model.rs");
+        assert_eq!(found.tail, ["User"]);
+
+        // One re-export for each `cfg` leaves the path at the module that re-exports the name.
+        let per_cfg = [
+            single[0].clone(),
+            use_alias(root, &["crate", "sibling", "User"], "User"),
+        ];
+        let ResolutionOutcome::Found(found) = resolve_reference(
+            &reference,
+            &index,
+            &collect_internal_aliases(&per_cfg, &index),
+        ) else {
+            panic!("the re-exporting module should resolve uniquely");
+        };
+        assert_eq!(found.source, "src/lib.rs");
     }
 
     #[test]

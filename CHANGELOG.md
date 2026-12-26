@@ -59,6 +59,15 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   README quickstart's `in_path("src/database/**")` covers `src/database.rs`, the module's file in
   the Rust 2018 layout. Paths to `crate::database` lead to that file, so the quickstart rule passed
   although handlers called the database. The `Compiled:` line shows the extra alternative.
+- A path that leads to an import of its module follows the import to the file that defines the
+  name: after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
+  dependency on `infra/db.rs`, no longer on `lib.rs`. A facade hid such dependencies from rules
+  over the defining files. Only imports of names in the same crate are followed; a re-export of
+  another crate's name, a glob import and an import with one target for each `cfg` keep the
+  dependency on the re-exporting file. The imported name stays part of later paths, so
+  `Client::new` after `use crate::api::Client;` no longer leads to a module `api::new`. Dependency
+  targets move to defining files, so existing rules can pass or fail differently; cycles between
+  sibling files that a facade hid become visible.
 - Code that production targets compile only for tests is left out by default: items under
   `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
   and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`
