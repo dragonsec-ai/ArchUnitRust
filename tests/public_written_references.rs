@@ -108,7 +108,7 @@ fn a_cycle_closed_only_by_a_println_argument_fails_with_both_references() {
 
 Rule:     files in path 'src/**' should have no cycles, ignoring `pub use` re-exports and `mod` declarations
 Because:  billing and checkout must stay separable
-Compiled: 'src/**' = /\A(?:src(?:/.*)?)\z/
+Compiled: 'src/**' = /\A(?:src(?:/.*)?|src\.rs)\z/
 
   1. Cycle: src/billing.rs -> src/checkout.rs -> src/billing.rs.
      src/billing.rs:2:41 -> src/checkout.rs   crate::checkout::total

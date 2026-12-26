@@ -216,7 +216,7 @@ mod tests {
             .path_matcher(pattern("src/**").except("src/lib.rs"))
             .expect("fixture glob should compile");
         let same_glob = factory
-            .folder_matcher("src/**")
+            .path_matcher("src/**")
             .expect("fixture glob should compile");
         let literal = factory
             .exact_file_matcher("src/main.rs")
@@ -239,7 +239,10 @@ mod tests {
         assert_eq!(
             description.compiled(),
             [
-                ("src/**".to_owned(), r"\A(?:src(?:/.*)?)\z".to_owned()),
+                (
+                    "src/**".to_owned(),
+                    r"\A(?:src(?:/.*)?|src\.rs)\z".to_owned()
+                ),
                 ("src/lib.rs".to_owned(), r"\A(?:src/lib\.rs)\z".to_owned()),
             ]
         );

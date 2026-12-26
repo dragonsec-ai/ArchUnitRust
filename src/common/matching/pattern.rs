@@ -75,7 +75,9 @@ impl Pattern {
     /// Compiles a glob that matches complete source paths, as `in_path` does.
     ///
     /// A trailing `/` names a directory, so `src/db/` matches what `src/db/**` matches instead of
-    /// nothing.
+    /// nothing. A glob for everything below a directory also matches the module file next to the
+    /// directory, so `src/db/**` matches `src/db.rs`: since Rust 2018, `src/db.rs` is the file of
+    /// the module whose other files are in `src/db/`.
     pub(crate) fn path_glob_with(
         glob: impl AsRef<str>,
         options: PatternOptions,
@@ -85,8 +87,15 @@ impl Pattern {
         if names_directory(source) && normalized != "/" && !normalized.ends_with("**") {
             normalized.push_str("/**");
         }
-        let body =
+        let mut body =
             glob_to_regex(&normalized).map_err(|message| PatternError::new(source, message))?;
+        if let Some(directory) = normalized.strip_suffix("/**") {
+            if !directory.is_empty() && !directory.ends_with('/') {
+                let module_file = glob_to_regex(&format!("{directory}.rs"))
+                    .map_err(|message| PatternError::new(source, message))?;
+                body = format!("{body}|{module_file}");
+            }
+        }
         Self::compile(source, PatternSyntax::Glob, &body, options)
     }
 
@@ -546,6 +555,25 @@ mod tests {
         assert!(literal.matches("src/db.rs"));
         assert_eq!(braces.pattern(), "src/{db,cache}/**");
         assert!(braces.message().contains("each alternative"));
+    }
+
+    #[test]
+    fn a_path_glob_for_a_directory_also_matches_its_module_file() {
+        let directory = Pattern::path_glob_with("src/database/**", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let wildcard = Pattern::path_glob_with("src/*/**", PatternOptions::new())
+            .expect("fixture glob should compile");
+        let plain = Pattern::glob("src/database/**").expect("fixture glob should compile");
+
+        assert!(directory.matches("src/database.rs"));
+        assert!(directory.matches("src/database/pool.rs"));
+        assert!(!directory.matches("src/database_admin.rs"));
+        assert!(wildcard.matches("src/api.rs"));
+        assert!(!plain.matches("src/database.rs"));
+        assert_eq!(
+            directory.display_regex(),
+            r"\A(?:src/database(?:/.*)?|src/database\.rs)\z"
+        );
     }
 
     #[test]

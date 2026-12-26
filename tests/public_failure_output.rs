@@ -96,9 +96,9 @@ fn a_layer_failure_keeps_a_reason_given_before_the_layers() {
 
 Rule:     layers 'api' (in path 'src/api/**'), 'application' (in path 'src/application/**') and 'database' (in path 'src/database/**'), where 'api' may only depend on 'application'
 Because:  controllers delegate to services
-Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
-          'src/application/**' = /\A(?:src/application(?:/.*)?)\z/
-          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
+Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?|src/api\.rs)\z/
+          'src/application/**' = /\A(?:src/application(?:/.*)?|src/application\.rs)\z/
+          'src/database/**' = /\A(?:src/database(?:/.*)?|src/database\.rs)\z/
 
   1. Layer 'api' depends on layer 'database', which is outside its allowed layer set.
      src/api/mod.rs:2:1 -> src/database/repository.rs   use crate::database::repository::Repository

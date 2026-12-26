@@ -66,7 +66,8 @@ fn api_does_not_reach_database() {
 ```
 
 `because` is optional. It says why the rule exists, and the reason is printed with every failure
-of the rule.
+of the rule. A path pattern that ends in `/**` also covers the module file next to the directory,
+so `src/database/**` covers `src/database.rs` as well as everything in `src/database/`.
 
 ### Run locally and in CI
 
