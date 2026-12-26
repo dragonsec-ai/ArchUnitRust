@@ -58,3 +58,5 @@ mod sys;
 #[cfg_attr(unix, path = "poll/epoll.rs")]
 #[cfg_attr(windows, path = "poll/iocp.rs")]
 mod poll;
+
+mod r#match;

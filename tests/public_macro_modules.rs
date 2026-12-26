@@ -37,7 +37,8 @@ fn modules_declared_in_macro_calls_and_cfg_alternatives_are_read() {
     // read in the same module, so its `super::db` leads to `src/db.rs`, while the module path
     // keeps leading to the first file. `loom_only` has no file, which a macro call may declare.
     // `sys` and `poll` have one file for each `cfg` outside macro calls. A file named by `#[path]`
-    // declares its modules as siblings, as `src/sys/helper.rs` shows.
+    // declares its modules as siblings, as `src/sys/helper.rs` shows. `mod r#match;` is in
+    // `src/match.rs`.
     let extraction = extraction();
     assert_eq!(
         dependency_lines(&extraction),
@@ -51,6 +52,7 @@ fn modules_declared_in_macro_calls_and_cfg_alternatives_are_read() {
             "src/lib.rs:4:1 -> src/db.rs   pub mod db",
             "src/lib.rs:33:9 -> src/inline/leaf.rs   pub mod leaf",
             "src/lib.rs:2:1 -> src/macros.rs   mod macros",
+            "src/lib.rs:62:1 -> src/match.rs   mod r#match",
             "src/lib.rs:27:9 -> src/nested.rs   pub mod nested",
             "src/lib.rs:7:5 -> src/net.rs   pub mod net",
             "src/lib.rs:15:9 -> src/other.rs   mod other",
@@ -59,6 +61,7 @@ fn modules_declared_in_macro_calls_and_cfg_alternatives_are_read() {
             "src/lib.rs:53:1 -> src/sys/unix.rs   mod sys",
             "src/lib.rs:12:9 -> src/unix.rs   mod unix",
             "src/lib.rs:13:9 -> src/unix.rs   pub use unix::Platform",
+            "src/match.rs:1:1 -> src/db.rs   use crate::db::Pool",
             "src/nested.rs:1:1 -> src/db.rs   use crate::db::Pool",
             "src/net.rs:1:1 -> src/db.rs   use crate::db::Pool",
             "src/other.rs:1:25 -> src/db.rs   super::db::Pool",
@@ -102,10 +105,10 @@ fn a_rule_sees_the_dependencies_of_a_module_declared_in_a_macro_call() {
 }
 
 #[test]
-fn cfg_alternatives_do_not_block_rules() {
-    // Two `#[cfg]` declarations of `sys` and the `#[cfg_attr(.., path = "..")]` files of `poll`
-    // used to be reported as an ambiguous and a missing module, which kept every rule over
-    // `src/**` from being checked.
+fn cfg_alternatives_and_raw_module_names_do_not_block_rules() {
+    // Two `#[cfg]` declarations of `sys`, the `#[cfg_attr(.., path = "..")]` files of `poll` and
+    // `mod r#match;` used to be reported as ambiguous or missing modules, which kept every rule
+    // over `src/**` from being checked.
     let rule = project_files_in(fixture_root())
         .in_path(pattern("src/**").except("src/lib.rs"))
         .should_not()

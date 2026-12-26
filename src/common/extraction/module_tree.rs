@@ -6,7 +6,7 @@ use std::{
 
 use syn::{
     Attribute, Expr, Item, ItemExternCrate, ItemMod, ItemUse, Lit, Meta, Token, Visibility,
-    punctuated::Punctuated, spanned::Spanned,
+    ext::IdentExt, punctuated::Punctuated, spanned::Spanned,
 };
 
 use super::{
@@ -503,10 +503,13 @@ impl ModuleExtractor<'_> {
         };
         let mut candidates = match &path_attribute {
             PathAttribute::Literal(relative) => vec![attributed(relative)],
-            PathAttribute::Absent | PathAttribute::Invalid => vec![
-                module_directory.join(format!("{name}.rs")),
-                module_directory.join(&name).join("mod.rs"),
-            ],
+            PathAttribute::Absent | PathAttribute::Invalid => {
+                let file_name = item.ident.unraw().to_string();
+                vec![
+                    module_directory.join(format!("{file_name}.rs")),
+                    module_directory.join(&file_name).join("mod.rs"),
+                ]
+            }
         };
         let named_by_path_attribute = matches!(path_attribute, PathAttribute::Literal(_));
         let matches = candidates
