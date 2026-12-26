@@ -202,7 +202,7 @@ Organizations whose public repositories use ArchUnitRust:
 
 - **Hikari Systems**: [conversation-data-service](https://github.com/Hikari-Systems/conversation-data-service), [hs-utils-rs](https://github.com/Hikari-Systems/hs-utils-rs), [image-service](https://github.com/Hikari-Systems/image-service), [payment-data-service](https://github.com/Hikari-Systems/payment-data-service), [simmer-mcp](https://github.com/Hikari-Systems/simmer-mcp), [video-service](https://github.com/Hikari-Systems/video-service)
 
-_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
+_Not exhaustive: based only on public GitHub repositories, compiled in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
