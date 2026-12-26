@@ -68,6 +68,11 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   targets, and `SourceOptions::with_test_code(true)` does so for the graph API. Code under
   `#[cfg(any(test, feature = ".."))]` compiles without `test` and stays. Count and LCOM metrics still
   read whole files.
+- Cycle rules ignore `mod` declarations and `pub use` re-exports by default, and the `Rule:` line
+  says so. A parent that declares `mod order;` and re-exports `pub use order::Order;` while
+  `order.rs` uses the parent's error type was reported as a cycle, although that is how Rust
+  modules are built. The new `including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse])`
+  counts them again.
 - The empty-selection guard also covers the target side of a rule. A dependency target selector
   that matches no file, a layer that a policy names as target but that has no file, and a slice
   name in `contain_dependency` that no file belongs to (or, for the target, no external crate has)

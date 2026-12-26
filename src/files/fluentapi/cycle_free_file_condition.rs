@@ -18,6 +18,11 @@ use super::file_rule_support::{empty_selection_violation, selected_nodes};
 ///
 /// Its violations are the shortest cycle through each selected file that is part of a cycle, as
 /// returned by [`crate::project_shortest_cycles`], rather than every elementary cycle.
+///
+/// By default, `mod` declarations and `pub use` re-exports do not count: a parent that declares
+/// `mod child;` and re-exports the child's API while the child uses the parent's types is how
+/// Rust modules are built, not a dependency cycle. [`Self::including_dependency_kinds`] counts
+/// them again.
 #[derive(Debug, Clone)]
 #[must_use = "an architecture rule has no effect until it is checked"]
 pub struct CycleFreeFileCondition {
@@ -27,10 +32,10 @@ pub struct CycleFreeFileCondition {
 }
 
 impl CycleFreeFileCondition {
-    pub(super) const fn new(condition: MatchPatternFileConditionBuilder) -> Self {
+    pub(super) fn new(condition: MatchPatternFileConditionBuilder) -> Self {
         Self {
             condition,
-            excluded_dependency_kinds: Vec::new(),
+            excluded_dependency_kinds: DEFAULT_EXCLUDED_DEPENDENCY_KINDS.to_vec(),
             rationale: RuleRationale::new(),
         }
     }
@@ -43,11 +48,11 @@ impl CycleFreeFileCondition {
         self
     }
 
-    /// Excludes Rust dependency syntax kinds from this cycle rule.
+    /// Excludes Rust dependency syntax kinds from this cycle rule, in addition to `mod`
+    /// declarations and `pub use` re-exports, which are excluded by default.
     ///
     /// When one source-target pair has both excluded and retained kinds, the dependency remains in
-    /// the cycle graph with only its retained evidence. This is useful for separating structural
-    /// `mod` and `pub use` ownership from executable `use` and path dependencies.
+    /// the cycle graph with only its retained evidence.
     pub fn excluding_dependency_kinds(
         mut self,
         kinds: impl IntoIterator<Item = ImportKind>,
@@ -55,6 +60,22 @@ impl CycleFreeFileCondition {
         self.excluded_dependency_kinds.extend(kinds);
         self.excluded_dependency_kinds.sort_unstable();
         self.excluded_dependency_kinds.dedup();
+        self
+    }
+
+    /// Counts dependency syntax kinds that this cycle rule would ignore, such as the `mod`
+    /// declarations and `pub use` re-exports it ignores by default.
+    ///
+    /// `including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse])` reports a parent
+    /// module that declares or re-exports a child that uses the parent, as releases before 1.0
+    /// did.
+    pub fn including_dependency_kinds(
+        mut self,
+        kinds: impl IntoIterator<Item = ImportKind>,
+    ) -> Self {
+        let included = kinds.into_iter().collect::<Vec<_>>();
+        self.excluded_dependency_kinds
+            .retain(|kind| !included.contains(kind));
         self
     }
 
@@ -143,6 +164,10 @@ impl Checkable for CycleFreeFileCondition {
         Some(description)
     }
 }
+
+/// The dependency kinds that a cycle rule ignores unless it is told to count them, in the order
+/// of [`ImportKind`].
+const DEFAULT_EXCLUDED_DEPENDENCY_KINDS: [ImportKind; 2] = [ImportKind::PubUse, ImportKind::Mod];
 
 /// Names the syntax that produces a dependency kind, such as "`pub use` re-exports".
 const fn syntax_phrase(kind: ImportKind) -> &'static str {
@@ -297,16 +322,41 @@ mod tests {
     #[test]
     fn dependency_kind_exclusions_are_consuming_sorted_and_branchable() {
         let base = project_files_in("fixture").should().have_no_cycles();
-        let executable_cycles = base.clone().excluding_dependency_kinds([
-            ImportKind::PubUse,
+        let without_macros = base.clone().excluding_dependency_kinds([
+            ImportKind::MacroReference,
             ImportKind::Mod,
             ImportKind::Mod,
         ]);
+        let with_modules = base
+            .clone()
+            .including_dependency_kinds([ImportKind::Mod, ImportKind::Use]);
+        let everything = with_modules
+            .clone()
+            .including_dependency_kinds([ImportKind::PubUse]);
 
-        assert!(base.excluded_dependency_kinds().is_empty());
         assert_eq!(
-            executable_cycles.excluded_dependency_kinds(),
+            base.excluded_dependency_kinds(),
             &[ImportKind::PubUse, ImportKind::Mod]
+        );
+        assert_eq!(
+            without_macros.excluded_dependency_kinds(),
+            &[
+                ImportKind::PubUse,
+                ImportKind::Mod,
+                ImportKind::MacroReference
+            ]
+        );
+        assert_eq!(
+            with_modules.excluded_dependency_kinds(),
+            &[ImportKind::PubUse]
+        );
+        assert!(everything.excluded_dependency_kinds().is_empty());
+        assert_eq!(
+            everything
+                .rule_description()
+                .map(|description| description.sentence().to_owned())
+                .as_deref(),
+            Some("files should have no cycles")
         );
     }
 

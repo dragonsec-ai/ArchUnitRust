@@ -123,6 +123,11 @@ A failing cycle rule lists the shortest cycle through each file on a cycle inste
 elementary cycle, so it reports fewer cycles. Fixing the listed cycles can reveal others on the
 next run. `project_cycles` still enumerates every elementary cycle of a projected graph.
 
+Cycle rules ignore `mod` declarations and `pub use` re-exports by default, so a parent module and
+a child that uses it no longer form a cycle. A rule that relied on those edges needs
+`.including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse])`. A rule that already excludes
+both kinds keeps its behavior.
+
 ## Update code that reads failure output
 
 Every failure message changes. It states the rule, the reason given with `because`, and the
