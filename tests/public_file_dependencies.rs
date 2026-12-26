@@ -145,3 +145,46 @@ fn invalid_subject_selector_precedes_an_invalid_object_selector() {
     assert!(error.to_string().contains("src/[subject"));
     assert!(!error.to_string().contains("src/[object"));
 }
+
+#[test]
+fn object_paths_with_a_leading_dot_or_a_trailing_separator_name_the_files_they_spell() {
+    // `./` and a trailing `/` once made a target match no file, so these rules passed silently.
+    for target in [
+        "./crates/app/source/api/model.rs",
+        "crates/app/source/api/",
+        r"crates\app\source\api\",
+    ] {
+        let rule = project_files_in(fixture_root())
+            .in_file("crates/app/source/api.rs")
+            .should_not()
+            .depend_on_files()
+            .in_path(target);
+
+        let violations = rule
+            .check()
+            .expect("fixture file-dependency rule should execute");
+        let targets = violations
+            .iter()
+            .filter_map(Violation::as_file_dependency)
+            .map(|violation| violation.dependency.target_label.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(targets, ["crates/app/source/api/model.rs"], "{target}");
+    }
+}
+
+#[test]
+fn braces_in_a_glob_are_a_user_error_before_project_location() {
+    let rule = project_files_in("definitely/missing/project")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/{db,cache}/**");
+
+    let error = rule
+        .check()
+        .expect_err("braces should be rejected before project discovery");
+
+    assert!(error.as_user().is_some());
+    assert!(error.to_string().contains("src/{db,cache}/**"));
+    assert!(error.to_string().contains("each alternative"));
+}

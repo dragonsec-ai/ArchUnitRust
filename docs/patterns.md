@@ -41,8 +41,11 @@ Plain string selectors are case-sensitive globs matched against the complete can
 | `[abc]`, `[a-z]` | one character from a class or range |
 | `[!0-9]` | one character outside the class |
 
-Backslashes in glob input are normalized as path separators. Because matching is anchored, use
-`**` deliberately when a prefix or suffix is unconstrained.
+Backslashes in glob input are normalized as path separators, and `.` segments such as a leading
+`./` are dropped. Because matching is anchored, use `**` deliberately when a prefix or suffix is
+unconstrained. A path selector that ends with `/` names a directory: `in_path("src/db/")` matches
+what `in_path("src/db/**")` matches. Braces are no glob syntax, so `src/{db,cache}/**` is rejected
+with a message instead of matching nothing; write one selector for each alternative.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};

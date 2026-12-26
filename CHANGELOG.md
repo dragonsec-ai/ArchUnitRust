@@ -51,6 +51,10 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   always said: a dependency matches the targets when it matches any one of them. They had to match
   all at once, so a rule with two targets, such as `.in_path("src/db/**").in_path("src/cache/**")`,
   never found a violation, and an allowlist with two targets rejected every dependency.
+- Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
+  that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
+  matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern. Each of these
+  once matched no file, and on the target side of a rule that meant a silent pass.
 
 ### Failure messages and evidence
 

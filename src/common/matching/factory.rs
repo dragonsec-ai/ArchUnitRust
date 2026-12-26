@@ -126,8 +126,18 @@ impl RegexFactory {
         target: PatternTarget,
     ) -> Result<Filter, PatternError> {
         let specification = source.into();
-        let pattern = self.compile(specification.source())?;
+        let pattern = self.compile_for(specification.source(), target)?;
         self.bind_exclusions(Filter::new(pattern, target), &specification, target)
+    }
+
+    /// Compiles one pattern for the candidate it is matched against. A glob for complete paths
+    /// reads a trailing `/` as the directory it names.
+    fn compile_for(&self, source: &str, target: PatternTarget) -> Result<Pattern, PatternError> {
+        if self.options.syntax == PatternSyntax::Glob && target == PatternTarget::Path {
+            let options = PatternOptions::new().case_insensitive(self.options.case_insensitive);
+            return Pattern::path_glob_with(source, options);
+        }
+        self.compile(source)
     }
 
     fn bind_exclusions(
@@ -140,9 +150,9 @@ impl RegexFactory {
             .exclusions()
             .iter()
             .map(|exclusion| {
-                self.compile(exclusion.source()).map(|pattern| {
-                    Filter::new(pattern, exclusion.target().unwrap_or(parent_target))
-                })
+                let target = exclusion.target().unwrap_or(parent_target);
+                self.compile_for(exclusion.source(), target)
+                    .map(|pattern| Filter::new(pattern, target))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(filter.with_exclusions(exclusions))
