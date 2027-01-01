@@ -6,8 +6,7 @@
 use std::path::PathBuf;
 
 use archunit::{
-    Checkable, EmptyTarget, ViolationFactory, assert_passes, pattern, project_files_in,
-    project_slices_in,
+    Checkable, ViolationFactory, assert_passes, pattern, project_files_in, project_slices_in,
 };
 
 fn workspace() -> PathBuf {
@@ -246,24 +245,13 @@ fn domain_must_not_reach_a_module_of_another_workspace_crate() {
         ]
     );
 
-    // Written as an external module, the rule could never see the dependency, so it fails and
-    // points to file rules instead of passing.
-    let violations = project_files_in(workspace())
-        .in_path("app/src/domain/**")
-        .should_not()
-        .depend_on_external_modules()
-        .matching("kernel::telemetry")
-        .check()
-        .expect("the detection workspace should be analyzable");
-    let [violation] = violations.as_slice() else {
-        panic!("expected one empty target, got {violations:?}");
-    };
-    assert_eq!(
-        violation
-            .as_empty_test()
-            .and_then(|data| data.target.clone()),
-        Some(EmptyTarget::ExternalCrate {
-            workspace_crates: vec!["kernel".to_owned()],
-        })
+    // A dependency on a crate of the workspace is a dependency on its files, so an external
+    // module rule does not see it.
+    assert_passes!(
+        project_files_in(workspace())
+            .in_path("app/src/domain/**")
+            .should_not()
+            .depend_on_external_modules()
+            .matching("kernel::telemetry")
     );
 }
