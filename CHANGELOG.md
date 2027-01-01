@@ -19,7 +19,12 @@ unchanged, and the new options below are opt-in.
 - A path through a `pub use` re-export also depends on the file that defines the name, so a facade
   no longer hides dependencies, and cycle rules can report cycles that a facade hid.
 - The name an import binds stays part of later paths, so `Client::new` after
-  `use crate::api::Client;` no longer leads to a module `api::new`.
+  `use crate::api::Client;` no longer leads to a module `api::new`. Dependencies that 1.0 found only
+  because a method shares its name with a module are gone when the name comes through a glob
+  re-export, which is not followed. In bevy, `FromReflect::from_reflect` led to
+  `bevy_reflect/src/from_reflect.rs`, where the trait is defined, and now leads to `lib.rs`, which
+  re-exports the trait with `pub use from_reflect::*;`. 16 pairs of files inside bevy's crates lose
+  their dependency this way, 7 of them on `from_reflect.rs`.
 - A path into another crate of the workspace leads to the module it names there, such as
   `kernel/src/telemetry.rs` for `kernel::telemetry::emit`, instead of that crate's root file.
 - Repeated dependency target selectors of one kind, such as `.in_path("src/db.rs")` followed by
