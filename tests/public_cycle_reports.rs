@@ -113,6 +113,41 @@ fn a_parent_that_declares_and_re_exports_a_child_using_it_is_a_cycle_unless_faca
     assert_passes!(rule().ignoring_module_facades());
 }
 
+fn module_read_twice_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/module_read_twice_project")
+}
+
+#[test]
+fn a_re_export_that_is_a_facade_in_only_one_reading_of_its_file_still_counts() {
+    // `lib.rs` reads `common.rs` as the module `common` and, through `#[path]`, as `again`. As
+    // `common`, its `pub use crate::common::sub::Thing;` re-exports a name from a submodule, a
+    // facade; as `again`, it re-exports a name from another module, which is none. Both readings
+    // report the same line, so it still counts, and `common/sub.rs` uses `common.rs` back.
+    let violations = project_files_in(module_read_twice_root())
+        .in_path("src/**")
+        .should()
+        .have_no_cycles()
+        .ignoring_module_facades()
+        .check()
+        .expect("the fixture should reach a verdict");
+
+    let [violation] = violations.as_slice() else {
+        panic!("expected one cycle, got {violations:?}");
+    };
+    let cycle = violation.as_cycle().expect("cycle violation");
+    assert_eq!(
+        cycle.path,
+        closed_path("src/common.rs", "src/common/sub.rs")
+    );
+    assert_eq!(
+        written_evidence(cycle),
+        [
+            "pub use crate::common::sub::Thing",
+            "use crate::common::Helper"
+        ]
+    );
+}
+
 fn module_facade_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/module_facade_project")
 }

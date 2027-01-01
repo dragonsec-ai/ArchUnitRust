@@ -855,8 +855,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
-        AliasMap, AliasTarget, CargoAliasMap, ResolutionOutcome, classified_alias_candidates,
-        collect_aliases, common_path, resolve_reference,
+        AliasMap, AliasTarget, CargoAliasMap, ResolutionOutcome, belongs_to_module_facade,
+        classified_alias_candidates, collect_aliases, common_path, is_below, resolve_reference,
     };
     use crate::common::extraction::{
         DependencyTarget, ImportKind,
@@ -954,6 +954,61 @@ mod tests {
 
         assert_eq!(found.source, "src/api/model.rs");
         assert_eq!(found.module.segments, ["api", "model"]);
+    }
+
+    #[test]
+    fn a_module_is_below_its_ancestors_in_the_same_crate_but_not_below_itself() {
+        let domain = module("lib", &["domain"]);
+
+        assert!(is_below(&module("lib", &["domain", "order"]), &domain));
+        assert!(is_below(
+            &module("lib", &["domain", "order", "line"]),
+            &domain
+        ));
+        assert!(!is_below(&domain, &domain));
+        assert!(!is_below(&module("lib", &[]), &domain));
+        assert!(!is_below(&module("lib", &["billing"]), &domain));
+        assert!(!is_below(&module("main", &["domain", "order"]), &domain));
+    }
+
+    #[test]
+    fn a_re_export_belongs_to_the_facade_only_when_every_module_it_leads_to_is_below() {
+        let domain = module("lib", &["domain"]);
+        let order = module("lib", &["domain", "order"]);
+        let billing = module("lib", &["billing"]);
+        let with_kind = |kind| {
+            let mut reference = reference(domain.clone(), &["self", "order", "Order"]);
+            reference.kind = kind;
+            reference
+        };
+        let leading_to = |modules: &[&LogicalModule]| {
+            modules
+                .iter()
+                .map(|module| (*module).clone())
+                .collect::<BTreeSet<_>>()
+        };
+        let re_export = with_kind(ImportKind::PubUse);
+
+        assert!(belongs_to_module_facade(&re_export, &leading_to(&[&order])));
+        // A file read as two modules, one of them beside the re-exporting module, is no facade.
+        assert!(!belongs_to_module_facade(
+            &re_export,
+            &leading_to(&[&order, &billing])
+        ));
+        // A name of the re-exporting module itself comes from no module below it.
+        assert!(!belongs_to_module_facade(
+            &re_export,
+            &leading_to(&[&domain])
+        ));
+        assert!(!belongs_to_module_facade(&re_export, &leading_to(&[])));
+        assert!(belongs_to_module_facade(
+            &with_kind(ImportKind::Mod),
+            &leading_to(&[&billing])
+        ));
+        assert!(!belongs_to_module_facade(
+            &with_kind(ImportKind::Use),
+            &leading_to(&[&order])
+        ));
     }
 
     #[test]
