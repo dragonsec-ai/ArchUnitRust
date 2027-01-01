@@ -5,12 +5,20 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+Cycle rules are the most likely to start failing after the upgrade, because more modules are read
+now and a path through a `pub use` re-export also depends on the file that defines the name. To
+leave out `mod` declarations and re-exports of names from submodules, use
+`have_no_cycles().ignoring_module_facades()`; to leave out the code that compiles only for tests,
+use `CheckOptions::with_test_code_excluded(true)`.
+
 ### Changes that can alter results
 
-Each of these corrects what the analysis discovers, how it resolves paths and patterns, or what
-it reports, which the [compatibility policy](docs/compatibility.md) allows in a minor release with
-release notes. A rule that passed with 1.0 can fail, and a rule that failed can pass. Defaults are
-unchanged, and the new options below are opt-in.
+Most of these correct what the analysis discovers and how it resolves paths, which the
+[compatibility policy](docs/compatibility.md) allows in a minor release with release notes. The
+pattern changes only make usable what matched nothing in 1.0: a leading `./`, a trailing `/` and
+external module patterns with `::`. Braces, which also matched nothing, are now a user error, as
+the policy promises for an unusable selector. A rule that passed with 1.0 can fail, and a rule
+that failed can pass. Defaults are unchanged, and the new options below are opt-in.
 
 - Modules declared inside macro calls, such as tokio's `cfg_rt! { pub mod runtime; }` and the
   branches of `cfg_if!`, are read, and so is every file that `cfg` can pick for a module. In a
@@ -91,6 +99,8 @@ unchanged, and the new options below are opt-in.
   their exclusions the same way, so a filter built for crate names, such as
   `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`, and a
   filter whose pattern contains `::` matches the modules on a path.
+- `DependOnExternalModuleCondition::module_filters()` now returns filters whose target is
+  `PatternTarget::ModulePath`, where 1.0 returned `PatternTarget::Path`.
 - Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
   that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
   matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern wherever a glob is
