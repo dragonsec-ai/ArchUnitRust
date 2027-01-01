@@ -19,16 +19,13 @@ fn api_does_not_reach_database() {
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
-        .in_path("src/database.rs")
-        .in_path("src/database/**");
+        .in_path("src/database**");
 
     assert_passes!(rule);
 }
 ```
 
-The two target selectors are alternatives: `src/database/**` matches the files in that directory,
-and `src/database.rs` is the module file next to it, where paths to `crate::database` lead when
-there is no `src/database/mod.rs`.
+`src/database**` covers both the module file `src/database.rs` and the folder `src/database/`.
 
 There is no configuration file, registry, or test adapter. A rule is an immutable value. Building
 one reads nothing; `assert_passes!` or `Checkable::check` locates the Cargo project, extracts the

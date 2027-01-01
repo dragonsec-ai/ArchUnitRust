@@ -77,13 +77,12 @@ Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
 }
 
 #[test]
-fn the_readme_quickstart_rule_names_the_module_file_and_the_directory() {
+fn the_readme_quickstart_rule_reports_a_dependency_on_the_module_file() {
     let rule = project_files_in(fixture("module_file_project"))
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
-        .in_path("src/database.rs")
-        .in_path("src/database/**")
+        .in_path("src/database**")
         .because("handlers reach the database only through the application layer");
 
     assert_eq!(
@@ -91,11 +90,10 @@ fn the_readme_quickstart_rule_names_the_module_file_and_the_directory() {
         format!(
             r"Found 1 architecture violation:
 
-Rule:     files in path 'src/api/**' should not depend on files in path 'src/database.rs' or in path 'src/database/**'
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database**'
 Because:  handlers reach the database only through the application layer
 Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
-          'src/database.rs' = /\A(?:src/database\.rs)\z/
-          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
+          'src/database**' = /\A(?:src/database.*)\z/
 
   1. File 'src/api/handlers.rs' depends on forbidden file 'src/database.rs'.
      src/api/handlers.rs:1:1 -> src/database.rs   use crate::database::connect

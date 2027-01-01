@@ -1,5 +1,5 @@
 use crate::checkable::{execute_logged_check, finish_dependency_check};
-use crate::common::fluentapi::{RuleRationale, subject_phrase, target_selector_phrase};
+use crate::common::fluentapi::{RuleRationale, subject_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -7,7 +7,7 @@ use crate::{
         RuleDescription, UserError, extract_graph_with_options, locate_project_from,
         per_internal_edge, project_edges,
     },
-    files::assertion::gather_file_dependency_violations_per_selector_kind,
+    files::gather_file_dependency_violations,
 };
 
 use super::{
@@ -17,11 +17,9 @@ use super::{
 
 /// Executable rule over dependencies between project files.
 ///
-/// Target selectors of different kinds narrow one another: a dependency target must match
-/// `with_name`, `in_folder` and `in_path`, as far as the rule has selectors of that kind. Repeated
-/// selectors of one kind are alternatives, so `in_path("src/db/**").in_path("src/cache/**")`
-/// selects both directories, while `in_folder("src/shared").with_name("types.rs")` selects only
-/// `src/shared/types.rs`.
+/// Target selectors use AND semantics, also when a selector repeats: a dependency target must
+/// match each of them, so `in_path("src/**").in_path("**/shared/**")` selects only the files in a
+/// `shared` folder under `src`.
 #[derive(Debug, Clone)]
 #[must_use = "an architecture rule has no effect until it is checked"]
 pub struct DependOnFileCondition {
@@ -74,9 +72,6 @@ impl DependOnFileCondition {
     }
 
     /// Returns the dependency-target filters in chain order.
-    ///
-    /// Filters of one [`crate::PatternTarget`] are alternatives, and filters of different targets
-    /// narrow one another.
     #[must_use]
     pub fn object_filters(&self) -> &[Filter] {
         &self.object_filters
@@ -96,22 +91,19 @@ impl DependOnFileCondition {
             .or(self.object_selector_error.as_ref())
     }
 
-    /// Further restricts dependency targets by filename. Repeated `with_name` selectors are
-    /// alternatives.
+    /// Further restricts dependency targets by filename using AND semantics.
     pub fn with_name(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().filename_matcher(pattern);
         self.with_filter(filter)
     }
 
-    /// Further restricts dependency targets by containing folder. Repeated `in_folder` selectors
-    /// are alternatives.
+    /// Further restricts dependency targets by containing folder using AND semantics.
     pub fn in_folder(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().folder_matcher(pattern);
         self.with_filter(filter)
     }
 
-    /// Further restricts dependency targets by complete path. Repeated `in_path` selectors are
-    /// alternatives.
+    /// Further restricts dependency targets by complete path using AND semantics.
     pub fn in_path(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().path_matcher(pattern);
         self.with_filter(filter)
@@ -165,7 +157,7 @@ impl Checkable for DependOnFileCondition {
             let edges = project_edges(extraction.graph(), per_internal_edge());
             logger.log_progress(format!("internal dependencies={}", edges.len()))?;
 
-            let violations = gather_file_dependency_violations_per_selector_kind(
+            let violations = gather_file_dependency_violations(
                 &edges,
                 self.subject_filters(),
                 self.object_filters(),
@@ -184,11 +176,7 @@ impl Checkable for DependOnFileCondition {
         } else {
             "should only depend on"
         };
-        let targets = if self.object_filters().is_empty() {
-            "files".to_owned()
-        } else {
-            format!("files {}", target_selector_phrase(self.object_filters()))
-        };
+        let targets = subject_phrase("files", self.object_filters());
         let description = RuleDescription::new(format!("{subject} {relation} {targets}"))
             .with_filters(self.subject_filters())
             .with_filters(self.object_filters())
@@ -199,10 +187,28 @@ impl Checkable for DependOnFileCondition {
 
 #[cfg(test)]
 mod tests {
-    use crate::{common::PatternTarget, files::project_files_in};
+    use crate::{checkable::Checkable, common::PatternTarget, files::project_files_in};
 
     #[test]
-    fn object_selectors_chain_immutably() {
+    fn the_rule_line_joins_repeated_target_selectors_with_and() {
+        let rule = project_files_in("examples/layered")
+            .in_path("src/api/**")
+            .should()
+            .depend_on_files()
+            .in_path("src/**")
+            .in_path("**/shared/**");
+
+        assert_eq!(
+            rule.rule_description()
+                .expect("a file dependency rule describes itself")
+                .sentence(),
+            "files in path 'src/api/**' should only depend on files in path 'src/**' and in path \
+             '**/shared/**'"
+        );
+    }
+
+    #[test]
+    fn object_selectors_chain_immutably_with_and_semantics() {
         let base = project_files_in("examples/layered")
             .should_not()
             .depend_on_files()

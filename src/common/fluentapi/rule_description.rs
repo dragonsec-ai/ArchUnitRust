@@ -94,37 +94,6 @@ fn selector_phrase(filters: &[Filter]) -> String {
         .join(" and ")
 }
 
-/// Describes the target selectors of a dependency rule, such as
-/// `in folder 'src/shared' and with name 'types.rs'`. Selectors of one kind are alternatives and
-/// the kinds narrow one another, so each kind is listed with `or`, in parentheses when there are
-/// several kinds, and the kinds are joined with `and`.
-pub(crate) fn target_selector_phrase(filters: &[Filter]) -> String {
-    let mut kinds: Vec<(PatternTarget, Vec<String>)> = Vec::new();
-    for filter in filters {
-        let phrase = filter_phrase(filter);
-        match kinds
-            .iter_mut()
-            .find(|(target, _)| *target == filter.target())
-        {
-            Some((_, alternatives)) => alternatives.push(phrase),
-            None => kinds.push((filter.target(), vec![phrase])),
-        }
-    }
-    let several_kinds = kinds.len() > 1;
-    kinds
-        .into_iter()
-        .map(|(_, alternatives)| {
-            let phrase = list_phrase(&alternatives, "or");
-            if several_kinds && alternatives.len() > 1 {
-                format!("({phrase})")
-            } else {
-                phrase
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" and ")
-}
-
 /// Joins phrases as an English list, such as `'a', 'b' and 'c'`.
 pub(crate) fn list_phrase(phrases: &[String], conjunction: &str) -> String {
     match phrases {
@@ -174,7 +143,7 @@ fn target_phrase(filter: &Filter) -> &'static str {
 mod tests {
     use super::{
         RuleDescription, filter_phrase, list_phrase, mood, pattern_phrase, selector_phrase,
-        subject_phrase, target_selector_phrase,
+        subject_phrase,
     };
     use crate::common::{Pattern, RegexFactory, pattern};
 
@@ -214,36 +183,6 @@ mod tests {
         assert_eq!(list_phrase(&names, "or"), "'a', 'b' or 'c'");
         assert_eq!(mood(false), "should");
         assert_eq!(mood(true), "should not");
-    }
-
-    #[test]
-    fn lists_target_selectors_of_one_kind_as_alternatives() {
-        let factory = RegexFactory::default();
-        let path = |glob: &str| {
-            factory
-                .path_matcher(glob)
-                .expect("fixture glob should compile")
-        };
-        let folder = factory
-            .folder_matcher("src/shared")
-            .expect("fixture glob should compile");
-        let name = factory
-            .filename_matcher("types.rs")
-            .expect("fixture glob should compile");
-
-        assert_eq!(target_selector_phrase(&[]), "");
-        assert_eq!(
-            target_selector_phrase(&[folder.clone(), name.clone()]),
-            "in folder 'src/shared' and with name 'types.rs'"
-        );
-        assert_eq!(
-            target_selector_phrase(&[path("src/db/**"), path("src/cache/**")]),
-            "in path 'src/db/**' or in path 'src/cache/**'"
-        );
-        assert_eq!(
-            target_selector_phrase(&[path("src/db/**"), name, path("src/cache/**"), folder]),
-            "(in path 'src/db/**' or in path 'src/cache/**') and with name 'types.rs' and in folder 'src/shared'"
-        );
     }
 
     #[test]

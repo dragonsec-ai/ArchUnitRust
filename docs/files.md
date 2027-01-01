@@ -55,10 +55,11 @@ let _: &dyn Checkable = &rule;
 ```
 
 A positive dependency rule is an allowlist: every outgoing internal dependency from each selected
-source must match the target selectors. Repeated selectors of one kind, such as two `in_path`
-calls, are alternatives, while selectors of different kinds narrow one another, so
-`in_folder("src/shared").with_name("types.rs")` allows only `src/shared/types.rs`. Dependencies
-within the selected source set are not implicitly exempt; list every permitted area deliberately.
+source must match the target selectors. Chained target selectors use AND semantics, also when a
+selector repeats, so `in_folder("src/shared").with_name("types.rs")` allows only
+`src/shared/types.rs`, and two `in_path` calls allow only the files that match both. Dependencies
+within the selected source set are not implicitly exempt, so the target selectors must match them
+too.
 
 ## External crates
 

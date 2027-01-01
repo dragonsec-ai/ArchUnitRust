@@ -49,10 +49,12 @@ unconstrained. A path selector that ends with `/` names a directory: `in_path("s
 what `in_path("src/db/**")` matches. Neither matches `src/db.rs`, the module file next to the
 directory, which is where paths to `crate::db` lead when the crate has no `src/db/mod.rs`. Braces
 are no glob syntax, so `src/{db,cache}/**` is rejected with a message instead of matching nothing.
-Repeated dependency target selectors of one kind are alternatives, so a target takes one selector
-per alternative: `.in_path("src/db/**").in_path("src/cache/**")`. Chained subject selectors must
-all match, so a subject with alternatives needs one rule per alternative or one glob that matches
-them all.
+Chained file selectors, for subjects and for dependency targets alike, must all match. Cover
+alternatives with one glob that matches them all, such as `src/database**` for both
+`src/database.rs` and `src/database/`, or write one rule per alternative for subjects and for
+denied targets. An allowlist cannot be split that way, because each rule would reject the other
+alternatives. Repeated external module patterns and the lines of `.archignore` are alternatives,
+so they take one pattern per alternative.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};

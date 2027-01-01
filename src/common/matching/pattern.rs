@@ -279,10 +279,11 @@ fn normalized_glob(source: &str) -> Result<String, PatternError> {
     if source.contains(['{', '}']) {
         return Err(PatternError::new(
             source,
-            "braces are not glob syntax here. Where patterns are alternatives, as repeated \
-             dependency target selectors of one kind and the lines of .archignore are, write one \
-             pattern per alternative. Chained subject selectors must all match, so write one rule \
-             per alternative or one glob that matches them all",
+            "braces are not glob syntax here. Repeated external module patterns and the lines \
+             of .archignore are alternatives, so write one pattern per alternative there. \
+             Chained file selectors must all match, so write one glob that matches every \
+             alternative, or one rule per alternative for subjects and for denied dependency \
+             targets",
         ));
     }
     let normalized = normalize_separators(source);

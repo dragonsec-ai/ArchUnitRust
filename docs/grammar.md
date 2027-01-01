@@ -67,9 +67,9 @@ slices uses `should_not().contain_dependency(source, target)`.
 ## Object selectors
 
 Some conditions need an object before the sentence is complete. `depend_on_files()` accepts
-`with_name`, `in_folder` and `in_path`. Repeated object selectors of one kind are OR alternatives,
-while selectors of different kinds narrow one another:
-`in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`. It has no
+`with_name`, `in_folder` and `in_path`. Chained object selectors use AND semantics, also when a
+selector repeats: `in_folder("src/shared").with_name("types.rs")` selects only
+`src/shared/types.rs`, and two `in_path` calls select only the files that match both. It has no
 `in_file`: a path without glob metacharacters, such as `in_path("src/db.rs")`, names one file.
 `depend_on_external_modules()` accepts repeated `matching` globs for paths into external crates,
 such as `serde` or `std::fs`; each also matches the paths below the one it names.
@@ -81,14 +81,15 @@ let rule = project_files()
     .in_path("src/api/**")
     .should()
     .depend_on_files()
-    .in_path("src/domain/**")
-    .in_path("src/common/**");
+    .in_folder("src/domain/**")
+    .with_name("*_port.rs");
 
 let _: &dyn Checkable = &rule;
 ```
 
-This permits API files to depend only on the two named internal areas. Dependencies outside the
-analyzed workspace remain external and are governed by a separate external-module condition.
+A target must match every chained selector, so this permits API files to depend only on the
+`*_port.rs` files under `src/domain/`. Dependencies outside the analyzed workspace remain external
+and are governed by a separate external-module condition.
 
 ## Terminals
 

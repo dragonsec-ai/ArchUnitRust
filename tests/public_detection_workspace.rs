@@ -104,12 +104,12 @@ fn domain_must_not_reach_the_storage_module_through_its_file_or_directory() {
         .should_not()
         .depend_on_files()
         .in_path("app/src/storage/**");
+    // One glob covers the module file and the directory.
     let whole_module = project_files_in(workspace())
         .in_path("app/src/domain/**")
         .should_not()
         .depend_on_files()
-        .in_path("app/src/storage.rs")
-        .in_path("app/src/storage/**");
+        .in_path("app/src/storage**");
 
     let storage_rs = [
         "File 'app/src/domain/v5_storage_2018.rs' depends on forbidden file 'app/src/storage.rs'.",

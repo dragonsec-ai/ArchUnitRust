@@ -39,7 +39,7 @@ fn positive_mood_is_an_allowlist_for_subject_outgoing_dependencies() {
 }
 
 #[test]
-fn negated_mood_is_a_denylist_and_object_selectors_of_different_kinds_narrow_the_targets() {
+fn negated_mood_is_a_denylist_and_chained_object_selectors_use_and_semantics() {
     let rule = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should_not()
@@ -95,7 +95,10 @@ fn an_allowlist_with_selectors_of_different_kinds_allows_only_targets_that_match
 }
 
 #[test]
-fn repeated_object_selectors_of_one_kind_are_alternatives() {
+fn repeated_object_selectors_of_one_kind_narrow_the_targets_too() {
+    // Chained selectors use AND semantics, also when a kind repeats. No file is both
+    // `api/model.rs` and `shared.rs`, so the denylist forbids nothing and the allowlist allows
+    // nothing.
     let denylist = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should_not()
@@ -108,7 +111,6 @@ fn repeated_object_selectors_of_one_kind_are_alternatives() {
         .depend_on_files()
         .in_path("crates/app/source/api/model.rs")
         .in_path("crates/app/source/shared.rs");
-    // A repeated kind stays one alternative among the other kinds' selectors.
     let mixed = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should_not()
@@ -117,16 +119,40 @@ fn repeated_object_selectors_of_one_kind_are_alternatives() {
         .with_name("model.rs")
         .in_path("crates/app/source/shared.rs");
 
+    assert!(forbidden_or_unlisted_targets(&denylist).is_empty());
     assert_eq!(
-        forbidden_or_unlisted_targets(&denylist),
+        forbidden_or_unlisted_targets(&allowlist),
         [
             "crates/app/source/api/model.rs",
             "crates/app/source/shared.rs"
         ]
     );
-    assert!(forbidden_or_unlisted_targets(&allowlist).is_empty());
+    assert!(forbidden_or_unlisted_targets(&mixed).is_empty());
+}
+
+#[test]
+fn two_overlapping_paths_select_only_the_targets_in_both() {
+    // `crates/app/source/**` covers both targets of `api.rs` and `**/api/**` only `api/model.rs`,
+    // so the allowlist still rejects `shared.rs`.
+    let allowlist = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should()
+        .depend_on_files()
+        .in_path("crates/app/source/**")
+        .in_path("**/api/**");
+    let denylist = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should_not()
+        .depend_on_files()
+        .in_path("crates/app/source/**")
+        .in_path("**/api/**");
+
     assert_eq!(
-        forbidden_or_unlisted_targets(&mixed),
+        forbidden_or_unlisted_targets(&allowlist),
+        ["crates/app/source/shared.rs"]
+    );
+    assert_eq!(
+        forbidden_or_unlisted_targets(&denylist),
         ["crates/app/source/api/model.rs"]
     );
 }
@@ -226,14 +252,29 @@ fn braces_in_a_glob_are_a_user_error_before_project_location() {
 
     assert!(error.as_user().is_some());
     assert!(error.to_string().contains("src/{db,cache}/**"));
-    // Target selectors of one kind are alternatives, subject selectors must all match, so the
-    // advice names both ways.
+    // Chained file selectors must all match, while repeated external module patterns are
+    // alternatives, so the advice names both ways. Splitting an allowlist into rules would make
+    // each rule reject the other alternatives, so only subjects and denied targets are split.
     assert!(
         error
             .to_string()
-            .contains("repeated dependency target selectors of one kind")
+            .contains("Chained file selectors must all match")
     );
-    assert!(error.to_string().contains("one rule per alternative"));
+    assert!(
+        error
+            .to_string()
+            .contains("one glob that matches every alternative")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("one rule per alternative for subjects and for denied dependency targets")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Repeated external module patterns")
+    );
 }
 
 #[test]
@@ -251,7 +292,7 @@ fn braces_in_a_subject_glob_are_a_user_error_that_advises_one_rule_per_alternati
     assert!(
         error
             .to_string()
-            .contains("Chained subject selectors must all match")
+            .contains("Chained file selectors must all match")
     );
 }
 
@@ -259,7 +300,7 @@ fn braces_in_a_subject_glob_are_a_user_error_that_advises_one_rule_per_alternati
 fn the_readme_quickstart_rule_covers_the_module_file_next_to_the_directory() {
     // Since Rust 2018, `src/database.rs` is the file of the module whose other files are in
     // `src/database/`, and `crate::database::connect` leads to it. `src/database/**` matches only
-    // what is in the directory, so the README names the module file as a second alternative.
+    // what is in the directory, so the README selects `src/database**`, which covers both.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/module_file_project");
     let targets = |rule: DependOnFileCondition| {
         rule.check()
@@ -283,14 +324,12 @@ fn the_readme_quickstart_rule_covers_the_module_file_next_to_the_directory() {
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
-        .in_path("src/database.rs")
-        .in_path("src/database/**");
+        .in_path("src/database**");
     let everything_in_the_module = project_files_in(&root)
         .in_path("src/api/**")
         .should()
         .depend_on_files()
-        .in_path("src/database.rs")
-        .in_path("src/database/**");
+        .in_path("src/database**");
 
     assert!(targets(directory_only).is_empty());
     assert_eq!(

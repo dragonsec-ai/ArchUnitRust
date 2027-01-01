@@ -27,9 +27,6 @@ unchanged, and the new options below are opt-in.
   their dependency this way, 7 of them on `from_reflect.rs`.
 - A path into another crate of the workspace leads to the module it names there, such as
   `kernel/src/telemetry.rs` for `kernel::telemetry::emit`, instead of that crate's root file.
-- Repeated dependency target selectors of one kind, such as `.in_path("src/db.rs")` followed by
-  `.in_path("src/db/**")`, are alternatives, as the README documented, instead of having to match
-  the same file.
 - External module patterns such as `matching("std::fs")` match the paths that references name in
   a crate, where they matched nothing.
 - `./src/db/**` and `src/db/` match what `src/db/**` matches, where they matched nothing. A glob
@@ -76,14 +73,6 @@ unchanged, and the new options below are opt-in.
   `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
   `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow
   that crate's own re-exports, as within one crate.
-- Repeated target selectors of one kind after `depend_on_files()`, such as
-  `.in_path("src/db/**").in_path("src/cache/**")`, are alternatives, as the README and the guides
-  said: a dependency matches when it matches any one of them. They had to match the same file, so
-  such a denylist never found a violation and such an allowlist rejected every dependency.
-  Selectors of different kinds still narrow one another, as in 1.0:
-  `.in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`. The `Rule:`
-  line joins alternatives with "or". `gather_file_dependency_violations` still requires a target
-  to match every object filter.
 - External module patterns match below the crate. Each reference into an external crate keeps
   the path it names there, such as `std::fs::read_to_string`, also when the code writes
   `fs::read_to_string` after `use std::fs;`, and a pattern matches the path it names and every
@@ -126,10 +115,15 @@ unchanged, and the new options below are opt-in.
 
 ### Documentation
 
-- The quickstart in the README and the guide names `src/database.rs` next to `src/database/**`.
-  Without a `src/database/mod.rs`, paths to `crate::database` lead to the module file, which
-  `src/database/**` does not match, so the quickstart rule passed although handlers called the
-  database.
+- The quickstart in the README and the guide selects `src/database**`, which covers the module
+  file `src/database.rs` and the folder `src/database/`. Without a `src/database/mod.rs`, paths to
+  `crate::database` lead to the module file, which `src/database/**` does not match, so the
+  quickstart rule passed although handlers called the database.
+- The README and the guides said that the target selectors after `depend_on_files()` are OR
+  alternatives. They use AND semantics, as the rustdoc said and 1.0 did, also when a selector
+  repeats: `.in_path("src/**").in_path("**/shared/**")` selects only the files that match both.
+  The docs say so now, and the grammar guide's allowlist example no longer chains two folders that
+  no file is in at once.
 
 ## [1.0.0] - 2026-12-26
 

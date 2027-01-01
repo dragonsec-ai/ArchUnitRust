@@ -64,8 +64,7 @@ fn a_rule_about_the_module_file_that_re_exports_a_name_still_sees_paths_through_
         .in_file("src/service.rs")
         .should_not()
         .depend_on_files()
-        .in_path("src/infra.rs")
-        .in_path("src/infra/**")
+        .in_path("src/infra**")
         .check()
         .expect("the fixture should be analyzable");
 
