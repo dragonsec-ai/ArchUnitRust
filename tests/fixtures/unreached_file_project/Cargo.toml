@@ -1,0 +1,23 @@
+[package]
+name = "archunit-unreached-file-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tool"
+path = "src/main.rs"
+
+[[bin]]
+name = "first"
+path = "src/bin/first.rs"
+
+[[bin]]
+name = "second"
+path = "src/bin/second.rs"
+
+[workspace]

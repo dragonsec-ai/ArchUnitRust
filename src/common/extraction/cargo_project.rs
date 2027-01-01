@@ -208,7 +208,7 @@ impl CargoTarget {
         }
     }
 
-    fn is_dependency_target(&self) -> bool {
+    pub(crate) fn is_dependency_target(&self) -> bool {
         self.kinds.iter().any(|kind| {
             matches!(
                 kind,

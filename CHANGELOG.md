@@ -5,7 +5,30 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-13
+### Changes to rule behavior
+
+- Modules declared inside a macro call are read. When the input of a module-level macro call
+  declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the whole input, or each
+  brace-delimited branch as in `cfg_if!`, is read as items of the calling module, up to the
+  24-level nesting limit. Before, these modules and everything they import were invisible, so
+  rules over them passed without a diagnostic; existing rules can find new violations. A
+  declaration in a macro call whose file is missing is skipped, since the macro can drop it.
+- Each file that `cfg` can pick for a module is read in that module: a second declaration under
+  another `#[cfg]` or in a macro call, and every file named by `#[cfg_attr(..., path = "...")]`.
+  These were reported as ambiguous or missing modules, which kept rules over the declaring files
+  from being checked. Paths to such a module lead to its first file. An inline module declared once
+  per `cfg` has each of its bodies read. A file named by `#[path]` declares its modules as its
+  siblings, as rustc reads it, and `mod r#match;` finds `match.rs`.
+- In a crate that defines a `macro_rules!` macro whose transcriber declares a module, as serde's
+  `crate_root!` declares `pub mod de;`, a file that no `mod` declaration reaches is read as the
+  module its location names. In any other crate no declaration can lead to such a file, so rustc
+  never compiles it and it stays unread, as before. Each such file is reported with the new
+  `unreached-file` diagnostic (`ExtractionDiagnosticKind::UnreachedFile`), which says how the file
+  was read or why it was not. Diagnostics about such files never keep a rule from being checked. A
+  file below a module that does not parse stays unread, so paths through that module still report
+  incomplete analysis.
+
+## [1.0.0] - 2026-12-26
 
 ### Stable release
 

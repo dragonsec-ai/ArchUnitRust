@@ -82,6 +82,9 @@ verdict unchanged.
 
 Unknown and ambiguous qualified references remain visible in graph extraction and debug logs.
 Reference resolution is syntax-based and unresolved names can occur in otherwise valid Rust.
+So do `unreached-file` diagnostics, one for each file that no `mod` declaration reaches. In a crate
+whose `macro_rules!` macros declare modules, such a file is read as the module its location names,
+when it names one. No diagnostic about such a file makes a verdict incomplete.
 
 To inspect blocking diagnostics in code, get the error's source through
 `std::error::Error::source` and downcast it to `IncompleteDependencyAnalysis`. Use the graph
