@@ -5,14 +5,42 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+### Changes that can alter results
+
+Each of these corrects what the analysis discovers, how it resolves paths and patterns, or what
+it reports, which the [compatibility policy](docs/compatibility.md) allows in a minor release with
+release notes. A rule that passed with 1.0 can fail, and a rule that failed can pass. Defaults are
+unchanged, and the new options below are opt-in.
+
+- Modules declared inside macro calls, such as tokio's `cfg_rt! { pub mod runtime; }` and the
+  branches of `cfg_if!`, are read, and so is every file that `cfg` can pick for a module. In a
+  crate whose `macro_rules!` macros declare modules, as serde's do, a file that no `mod` reaches is
+  read as the module its location names.
+- A path through a `pub use` re-export also depends on the file that defines the name, so a facade
+  no longer hides dependencies, and cycle rules can report cycles that a facade hid.
+- The name an import binds stays part of later paths, so `Client::new` after
+  `use crate::api::Client;` no longer leads to a module `api::new`.
+- A path into another crate of the workspace leads to the module it names there, such as
+  `kernel/src/telemetry.rs` for `kernel::telemetry::emit`, instead of that crate's root file.
+- Repeated dependency target selectors of one kind, such as `.in_path("src/db.rs")` followed by
+  `.in_path("src/db/**")`, are alternatives, as the README documented, instead of having to match
+  the same file.
+- External module patterns such as `matching("std::fs")` match the paths that references name in
+  a crate, where they matched nothing.
+- `./src/db/**` and `src/db/` match what `src/db/**` matches, where they matched nothing. A glob
+  with braces, such as `src/{db,cache}/**`, is an invalid pattern, also in `.archignore` and in
+  `Pattern::glob`, where it matched nothing; a brace line in `.archignore` makes every check return
+  that error until the line is fixed.
+
 ### Changes to rule behavior
 
 - Modules declared inside a macro call are read. When the input of a module-level macro call
   declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the whole input, or each
   brace-delimited branch as in `cfg_if!`, is read as items of the calling module, up to the
-  24-level nesting limit. Before, these modules and everything they import were invisible, so
-  rules over them passed without a diagnostic; existing rules can find new violations. A
-  declaration in a macro call whose file is missing is skipped, since the macro can drop it.
+  24-level nesting limit. The items of a branch keep the branch's `cfg`. Before, these modules and
+  everything they import were invisible, so rules over them passed without a diagnostic; existing
+  rules can find new violations. A declaration in a macro call whose file is missing is skipped,
+  since the macro can drop it.
 - Each file that `cfg` can pick for a module is read in that module: a second declaration under
   another `#[cfg]` or in a macro call, and every file named by `#[cfg_attr(..., path = "...")]`.
   These were reported as ambiguous or missing modules, which kept rules over the declaring files
@@ -27,6 +55,76 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   was read or why it was not. Diagnostics about such files never keep a rule from being checked. A
   file below a module that does not parse stays unread, so paths through that module still report
   incomplete analysis.
+- A path that leads to an import of its module also depends on the file that defines the name:
+  after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
+  dependency on `infra/db.rs` as well as on `lib.rs`, and a failure lists the reference for both.
+  A facade hid such dependencies from rules over the defining files. The module that the path
+  names stays a dependency, so `domain should not depend on storage.rs` still sees
+  `use crate::storage::SqlStore;` when `storage.rs` re-exports `SqlStore` from `storage/sql.rs`.
+  Files that pass the name on in between are not counted. Only imports of names in the same crate
+  are followed; a re-export of another crate's name, a glob import and an import with one target
+  for each `cfg` keep only the dependency on the re-exporting file. The imported name stays part of
+  later paths, so `Client::new` after `use crate::api::Client;` no longer leads to a module
+  `api::new`. The new dependencies can make existing rules fail; cycles between sibling files that
+  a facade hid become visible.
+- A path into another crate of the workspace leads to the module it names there:
+  `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
+  `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow
+  that crate's own re-exports, as within one crate.
+- Repeated target selectors of one kind after `depend_on_files()`, such as
+  `.in_path("src/db/**").in_path("src/cache/**")`, are alternatives, as the README and the guides
+  said: a dependency matches when it matches any one of them. They had to match the same file, so
+  such a denylist never found a violation and such an allowlist rejected every dependency.
+  Selectors of different kinds still narrow one another, as in 1.0:
+  `.in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`. The `Rule:`
+  line joins alternatives with "or". `gather_file_dependency_violations` still requires a target
+  to match every object filter.
+- External module patterns match below the crate. Each reference into an external crate keeps
+  the path it names there, such as `std::fs::read_to_string`, also when the code writes
+  `fs::read_to_string` after `use std::fs;`, and a pattern matches the path it names and every
+  path below it. `should_not().depend_on_external_modules().matching("std::fs")` never matched
+  anything before, so it passed whatever the code did, and an allowlist such as
+  `matching("std::collections")` rejected every use of `std`. A violation lists only the
+  references that fail the rule, and a denylist failure names the forbidden module
+  (`depends on forbidden external module 'std::fs'`). A leading or trailing `::` in a pattern is
+  dropped. `DependencyLocation::external_path`, `DependencyReference::external_path`,
+  `ExternalModuleDependencyViolation::forbidden_modules` and `PatternTarget::ModulePath` expose
+  the paths and patterns. `gather_external_module_dependency_violations` matches its filters and
+  their exclusions against every module on a path, from the crate name on, so a filter built for
+  crate names, such as `RegexFactory::default().path_matcher("std")`, still matches every
+  reference into `std`.
+- Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
+  that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
+  matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern wherever a glob is
+  read, including `.archignore` and `Pattern::glob`, and the error says how to write the
+  alternatives. Each of these once matched no file, and on the target side of a rule that meant a
+  silent pass.
+
+### New options
+
+- `have_no_cycles().ignoring_module_facades()` leaves out the facades of modules: `mod`
+  declarations and `pub use` re-exports of names from submodules, of any visibility. A parent that
+  declares `mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's
+  error type then forms no cycle with it, while a re-export from a sibling, a parent or another
+  crate still counts, as does every other dependency between the same files. The `Rule:` line
+  names what the rule ignores. By default every dependency still counts.
+- `CheckOptions::with_test_code_excluded(true)` leaves out the code that production targets
+  compile only for tests, so a unit test that imports the database no longer fails
+  `service should not depend on infra`: items under `#[cfg(test)]` or another `cfg` that holds only
+  with `test`, also in a macro call or a `cfg_if!` branch, the file of `#[cfg(test)] mod tests;` and
+  every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]` or
+  `#[tokio::test]`. Code under `#[cfg(any(test, feature = ".."))]` compiles without `test` and
+  stays. With the option, a test-only file is no node of the graph, and distance metrics leave it
+  out; count and LCOM metrics still read whole files. `SourceOptions::with_test_code_excluded(true)`
+  does the same for the graph API. Test code is still read by default, and the option is
+  independent of `with_test_sources`, which adds test, example, and benchmark targets.
+
+### Documentation
+
+- The quickstart in the README and the guide names `src/database.rs` next to `src/database/**`.
+  Without a `src/database/mod.rs`, paths to `crate::database` lead to the module file, which
+  `src/database/**` does not match, so the quickstart rule passed although handlers called the
+  database.
 
 ## [1.0.0] - 2026-12-26
 
@@ -53,63 +151,6 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
   cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
   long ring of modules cannot overflow the stack.
-- Repeated target selectors of one kind after `depend_on_files()`, such as
-  `.in_path("src/db/**").in_path("src/cache/**")`, are alternatives, as the README and the guides
-  said: a dependency matches when it matches any one of them. They had to match the same file, so
-  such a denylist never found a violation and such an allowlist rejected every dependency.
-  Selectors of different kinds still narrow one another, as in 1.0:
-  `.in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`. The `Rule:`
-  line joins alternatives with "or". `gather_file_dependency_violations` still requires a target
-  to match every object filter.
-- Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
-  that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
-  matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern. Each of these
-  once matched no file, and on the target side of a rule that meant a silent pass.
-- A path that leads to an import of its module also depends on the file that defines the name:
-  after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
-  dependency on `infra/db.rs` as well as on `lib.rs`. A facade hid such dependencies from rules
-  over the defining files. The module that the path names stays a dependency, so
-  `domain should not depend on storage.rs` still sees `use crate::storage::SqlStore;` when
-  `storage.rs` re-exports `SqlStore` from `storage/sql.rs`. Files that pass the name on in
-  between are not counted. Only imports of names in the same crate are followed; a re-export of
-  another crate's name, a glob import and an import with one target for each `cfg` keep only the
-  dependency on the re-exporting file. The imported name stays part of later paths, so
-  `Client::new` after `use crate::api::Client;` no longer leads to a module `api::new`. The new
-  dependencies can make existing rules fail; cycles between sibling files that a facade hid become
-  visible.
-- A path into another crate of the workspace leads to the module it names there:
-  `kernel::telemetry::emit` is a dependency on `kernel/src/telemetry.rs`, no longer on
-  `kernel/src/lib.rs`, so a rule about a module of another workspace crate can fail. Paths follow
-  that crate's own re-exports, as within one crate.
-- External module patterns match below the crate. Each reference into an external crate keeps
-  the path it names there, such as `std::fs::read_to_string`, also when the code writes
-  `fs::read_to_string` after `use std::fs;`, and a pattern matches the path it names and every
-  path below it. `should_not().depend_on_external_modules().matching("std::fs")` never matched
-  anything before, so it passed whatever the code did, and an allowlist such as
-  `matching("std::collections")` rejected every use of `std`. A violation lists only the
-  references that fail the rule, and a denylist failure names the forbidden module
-  (`depends on forbidden external module 'std::fs'`). A leading or trailing `::` in a pattern is
-  dropped. `DependencyLocation::external_path`, `DependencyReference::external_path`,
-  `ExternalModuleDependencyViolation::forbidden_modules` and `PatternTarget::ModulePath` expose
-  the paths and patterns. `gather_external_module_dependency_violations` matches its filters
-  against every module on a path, from the crate name on, so a filter built for crate names, such
-  as `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`.
-- `CheckOptions::with_test_code_excluded(true)` leaves out the code that production targets
-  compile only for tests, so a unit test that imports the database no longer fails
-  `service should not depend on infra`: items under `#[cfg(test)]` or another `cfg` that holds only
-  with `test`, the file of `#[cfg(test)] mod tests;` and every file below it, a file that starts
-  with `#![cfg(test)]`, and functions marked `#[test]` or `#[tokio::test]`. Code under
-  `#[cfg(any(test, feature = ".."))]` compiles without `test` and stays. With the option, a
-  test-only file is no node of the graph, and distance metrics leave it out; count and LCOM metrics
-  still read whole files. `SourceOptions::with_test_code_excluded(true)` does the same for the
-  graph API. Test code is still read by default, and the option is independent of
-  `with_test_sources`, which adds test, example, and benchmark targets.
-- `have_no_cycles().ignoring_module_facades()` leaves out the facades of modules: `mod`
-  declarations and `pub use` re-exports of names from submodules, of any visibility. A parent that
-  declares `mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's
-  error type then forms no cycle with it, while a re-export from a sibling, a parent or another
-  crate still counts, as does every other dependency between the same files. The `Rule:` line
-  names what the rule ignores. By default every dependency still counts.
 
 ### Failure messages and evidence
 

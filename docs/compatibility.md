@@ -38,19 +38,24 @@ fresh standalone Cargo consumer on that toolchain in addition to the repository'
 ## Rule behavior
 
 - **Identity and patterns.** Internal files use case-preserving, workspace-relative paths with
-  forward slashes. External nodes use the Cargo-visible crate name, and external module patterns
-  match the path each reference names in its crate. Globs and regular expressions
-  match the complete selected value and are case-sensitive by default. Chained selectors narrow the
-  selection, except that repeated dependency target selectors of one kind, such as two `in_path`
-  calls after `depend_on_files()`, are alternatives. Any matching exclusion removes a file, and
-  `in_file` takes an exact path.
+  forward slashes. External nodes use the Cargo-visible crate name, and an external module
+  pattern selects a reference when it matches the crate name or a module on the path the
+  reference names in that crate, such as `std::fs` in `std::fs::read_to_string`. Globs and
+  regular expressions match the complete selected value and are case-sensitive by default.
+  Chained selectors narrow the selection, except that repeated dependency target selectors of one
+  kind, such as two `in_path` calls after `depend_on_files()`, are alternatives. Any matching
+  exclusion removes a file, and `in_file` takes an exact path.
   See [patterns and identifiers](patterns.md) for the selector variants.
-- **Default scope.** Production Cargo targets are selected by default. Development targets are
-  opt-in. The workspace root's `.archignore` applies to file rules, extraction, metrics, and
-  graph reports. Fluent checks rediscover metadata and the workspace policy.
+- **Default scope.** Production Cargo targets are selected by default, with the code they compile
+  only for tests. Development targets are opt-in, and so is leaving out that test code with
+  `CheckOptions::with_test_code_excluded(true)`. The workspace root's `.archignore` applies to
+  file rules, extraction, metrics, and graph reports. Fluent checks rediscover metadata and the
+  workspace policy.
 - **Empty selections.** An empty subject produces `EmptyTestViolation` by default, including
   a policy's source layer with no files assigned after first-match layer assignment. Use
   `CheckOptions::with_allow_empty_tests(true)` to allow a deliberate empty selection for one check.
+  The targets of a rule are not guarded: a rule whose dependency target selects nothing passes,
+  so it can forbid a file or an external crate before the code has one.
 - **Results and errors.** A passing rule returns `Ok([])`. A rule with findings returns a nonempty
   `Ok` with typed violations. An unusable selector produces a user error. Failed analysis can
   produce a technical error with typed `IncompleteDependencyAnalysis` diagnostics. An observed
