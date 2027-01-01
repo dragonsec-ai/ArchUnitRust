@@ -13,12 +13,14 @@ use super::ExternalModuleDependencyViolation;
 /// Subject filters use AND semantics. Repeated external-module filters use OR semantics: matching
 /// any configured pattern places a reference in the allowlist or denylist. Each reference is
 /// judged by the path it names in its crate, such as `std::fs::read_to_string`, or by the crate
-/// name when it has none. A filter matches the reference when it matches that path or a module on
-/// it, from the crate name on, such as `std` or `std::fs`, and none of its exclusions matches the
-/// path or a module on it. So a filter can name a crate or a module below it, and a filter for
-/// crate names, such as `RegexFactory::default().path_matcher("std")`, still matches every
-/// reference into `std`, as an exclusion for a crate name still removes every reference into it.
-/// A violation keeps only the references that fail the rule.
+/// name when it has none. A filter whose pattern contains `::` matches the reference when it
+/// matches that path or a module on it, from the crate name on, such as `std::fs`. A pattern
+/// without `::` names a crate, as in 1.0, and matches the crate name only, so `*serde*` matches
+/// the references into `serde_json`, but not those into `chrono::serde`. The same holds for each
+/// exclusion, which removes the references it matches. So a filter built for crate names, such as
+/// `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`, and an
+/// exclusion for a crate name still removes every reference into it. A violation keeps only the
+/// references that fail the rule.
 #[must_use]
 pub fn gather_external_module_dependency_violations(
     edges: &[ProjectedEdge],
@@ -107,15 +109,27 @@ fn matched_module(path: &str, filters: &[Filter]) -> Option<String> {
 }
 
 /// Returns whether `filter` selects a path as a path into `module`, one of the `modules` on the
-/// path from the crate name to the whole path. An exclusion that matches one of the modules
-/// removes the path. A filter that selects what its pattern does not match selects a path when the
-/// pattern matches none of its modules, and names the crate.
+/// path from the crate name to the whole path. A pattern without `::` names a crate, as in 1.0, so
+/// it is matched against the crate name only; a pattern with `::` is matched against every module
+/// on the path. An exclusion that matches one of the modules it is matched against removes the
+/// path. A filter that selects what its pattern does not match selects a path when the pattern
+/// matches none of those modules, and names the crate.
 fn selects(filter: &Filter, module: &str, modules: &[String]) -> bool {
-    if filter
-        .exclusions()
-        .iter()
-        .any(|exclusion| modules.iter().any(|candidate| exclusion.matches(candidate)))
-    {
+    let reach = |pattern: &Filter| {
+        if pattern.pattern().source().contains("::") {
+            modules
+        } else {
+            &modules[..modules.len().min(1)]
+        }
+    };
+    if filter.exclusions().iter().any(|exclusion| {
+        reach(exclusion)
+            .iter()
+            .any(|candidate| exclusion.matches(candidate))
+    }) {
+        return false;
+    }
+    if !reach(filter).iter().any(|candidate| candidate == module) {
         return false;
     }
     if filter.is_matching() {
@@ -124,7 +138,7 @@ fn selects(filter: &Filter, module: &str, modules: &[String]) -> bool {
         modules
             .first()
             .is_some_and(|crate_name| crate_name == module)
-            && modules.iter().all(|module| filter.matches(module))
+            && reach(filter).iter().all(|module| filter.matches(module))
     }
 }
 
@@ -364,6 +378,99 @@ mod tests {
 
         assert!(denied.is_empty());
         assert_eq!(reported_lines(&allowed), [1, 4, 6]);
+    }
+
+    /// One file's dependency on `nix` through `use nix::sys::signal::kill;` at line 2.
+    fn nix_dependency() -> ProjectedEdge {
+        let raw = Edge::new("src/platform.rs", "nix", true, [ImportKind::Use]).with_locations([
+            DependencyLocation::new(2, 1, ImportKind::Use, "use nix::sys::signal::kill")
+                .with_external_path("nix::sys::signal::kill"),
+        ]);
+        ProjectedEdge::new("src/platform.rs", "nix", [raw])
+    }
+
+    #[test]
+    fn a_pattern_without_a_path_separator_is_matched_against_the_crate_name_only() {
+        // As in 1.0, a pattern without `::` names a crate: `*sys` and `*fs` match module names
+        // here, but no crate name, so they select nothing, for filters built for crate names as
+        // for filters built for paths into a crate. A pattern with `::` still selects modules.
+        let factory = RegexFactory::default();
+        for pattern in ["*sys", "*signal*"] {
+            for filter in [
+                factory.path_matcher(pattern),
+                factory.module_path_matcher(pattern),
+            ] {
+                let filter = filter.expect("fixture pattern should compile");
+                let denied = gather_external_module_dependency_violations(
+                    &[nix_dependency()],
+                    &[],
+                    std::slice::from_ref(&filter),
+                    true,
+                );
+                let allowed = gather_external_module_dependency_violations(
+                    &[nix_dependency()],
+                    &[],
+                    &[filter],
+                    false,
+                );
+                assert!(denied.is_empty(), "{pattern}");
+                assert_eq!(reported_lines(&allowed), [2], "{pattern}");
+            }
+        }
+        for filter in [
+            factory.path_matcher("*fs"),
+            factory.module_path_matcher("*fs"),
+        ] {
+            let denied = gather_external_module_dependency_violations(
+                &[std_dependency()],
+                &[],
+                &[filter.expect("fixture pattern should compile")],
+                true,
+            );
+            assert!(denied.is_empty());
+        }
+        let below = gather_external_module_dependency_violations(
+            &[nix_dependency()],
+            &[],
+            &modules(&["*::sys"]),
+            true,
+        );
+        assert_eq!(reported_lines(&below), [2]);
+        assert_eq!(
+            below[0]
+                .as_external_module_dependency()
+                .map(|data| data.forbidden_modules.clone()),
+            Some(vec!["nix::sys".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_exclusion_without_a_path_separator_removes_crates_by_name_only() {
+        // `*sys` names no crate here, so it does not remove `nix::sys::signal::kill`, while the
+        // exclusion `nix::sys` does.
+        let factory = RegexFactory::default();
+        let except_sys = factory
+            .module_path_matcher(crate::common::pattern("*").except("*sys"))
+            .expect("fixture pattern should compile");
+        let except_nix_sys = factory
+            .module_path_matcher(crate::common::pattern("*").except("nix::sys"))
+            .expect("fixture pattern should compile");
+
+        let denied_despite_exclusion = gather_external_module_dependency_violations(
+            &[nix_dependency()],
+            &[],
+            &[except_sys],
+            true,
+        );
+        let excluded = gather_external_module_dependency_violations(
+            &[nix_dependency()],
+            &[],
+            &[except_nix_sys],
+            true,
+        );
+
+        assert_eq!(reported_lines(&denied_despite_exclusion), [2]);
+        assert!(excluded.is_empty());
     }
 
     #[test]

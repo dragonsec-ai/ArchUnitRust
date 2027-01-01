@@ -7,4 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+chrono = { version = "0.4", features = ["serde"] }
 memchr = "2"
+nix = { version = "0.29", features = ["signal"] }
+serde = "1"

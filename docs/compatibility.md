@@ -38,13 +38,13 @@ fresh standalone Cargo consumer on that toolchain in addition to the repository'
 ## Rule behavior
 
 - **Identity and patterns.** Internal files use case-preserving, workspace-relative paths with
-  forward slashes. External nodes use the Cargo-visible crate name, and an external module
-  pattern selects a reference when it matches the crate name or a module on the path the
-  reference names in that crate, such as `std::fs` in `std::fs::read_to_string`. Globs and
-  regular expressions match the complete selected value and are case-sensitive by default.
-  Chained selectors narrow the selection, also when a selector repeats, such as two `in_path`
-  calls after `depend_on_files()`. Any matching exclusion removes a file, and `in_file` takes an
-  exact path.
+  forward slashes. External nodes use the Cargo-visible crate name. An external module pattern
+  without `::` selects a reference when it matches the crate name, as in 1.0, and a pattern with
+  `::` when it matches a module on the path the reference names in that crate, such as `std::fs`
+  in `std::fs::read_to_string`. Globs and regular expressions match the complete selected value
+  and are case-sensitive by default. Chained selectors narrow the selection, also when a selector
+  repeats, such as two `in_path` calls after `depend_on_files()`. Any matching exclusion removes
+  a file, and `in_file` takes an exact path.
   See [patterns and identifiers](patterns.md) for the selector variants.
 - **Default scope.** Production Cargo targets are selected by default, with the code they compile
   only for tests. Development targets are opt-in, and so is leaving out that test code with

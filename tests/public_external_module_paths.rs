@@ -5,8 +5,9 @@ use std::{
 };
 
 use archunit::{
-    CheckOptions, Checkable, ProjectLocator, Violation, assert_passes, extract_graph_with_options,
-    locate_project_from, project_files_in,
+    CheckOptions, Checkable, ProjectLocator, RegexFactory, Violation, assert_passes,
+    extract_graph_with_options, gather_external_module_dependency_violations, locate_project_from,
+    per_external_edge, project_edges, project_files_in,
 };
 
 fn fixture() -> PathBuf {
@@ -126,6 +127,90 @@ fn an_allowed_module_below_the_crate_passes_only_the_references_into_it() {
         .expect("the rule executes");
 
     assert_eq!(reported(&violations), lines("src/domain.rs", &[2, 5, 9]));
+}
+
+/// The violations of a denylist with one external module pattern over the files that `subject`
+/// selects.
+fn denied(subject: &str, pattern: &str) -> Vec<Violation> {
+    project_files_in(fixture())
+        .in_path(subject)
+        .should_not()
+        .depend_on_external_modules()
+        .matching(pattern)
+        .check()
+        .expect("the rule executes")
+}
+
+fn forbidden_modules(violations: &[Violation]) -> Vec<String> {
+    violations
+        .iter()
+        .filter_map(Violation::as_external_module_dependency)
+        .flat_map(|data| data.forbidden_modules.clone())
+        .collect()
+}
+
+#[test]
+fn a_pattern_without_a_path_separator_matches_crate_names_only() {
+    // A pattern without `::` names a crate, as in 1.0. `*serde*` selects the crate `serde`, not
+    // the module `chrono::serde`, and no crate here is named like `*sys` or `*fs`, whatever
+    // modules named like that the code uses.
+    let serde = denied("src/platform.rs", "*serde*");
+
+    assert_eq!(reported(&serde), lines("src/platform.rs", &[10]));
+    assert_eq!(forbidden_modules(&serde), ["serde"]);
+    assert!(denied("src/platform.rs", "*sys").is_empty());
+    assert!(denied("src/**", "*fs").is_empty());
+}
+
+#[test]
+fn a_pattern_with_a_path_separator_matches_the_modules_on_a_path() {
+    let chrono_serde = denied("src/platform.rs", "*::serde");
+    let nix_sys = denied("src/platform.rs", "nix::sys");
+    let std_fs = denied("src/**", "std::fs");
+
+    assert_eq!(reported(&chrono_serde), lines("src/platform.rs", &[1, 12]));
+    assert_eq!(forbidden_modules(&chrono_serde), ["chrono::serde"]);
+    assert_eq!(reported(&nix_sys), lines("src/platform.rs", &[2]));
+    assert_eq!(forbidden_modules(&nix_sys), ["nix::sys"]);
+    let mut std_fs_lines = lines("src/domain.rs", &[2, 5, 9]);
+    std_fs_lines.extend(lines("src/infra.rs", &[2]));
+    assert_eq!(reported(&std_fs), std_fs_lines);
+}
+
+#[test]
+fn a_filter_built_for_crate_names_keeps_its_meaning_in_the_primitive() {
+    // Callers of 1.0 gave the primitive filters built for crate names, such as
+    // `path_matcher("*serde*")`. Such a filter still selects crates by name only, while one with
+    // `::` selects the modules on a path, where in 1.0 it matched nothing.
+    let project = locate_project_from(&ProjectLocator::from_path(fixture())).expect("metadata");
+    let extraction = extract_graph_with_options(&project, &CheckOptions::new()).expect("graph");
+    let edges = project_edges(extraction.graph(), per_external_edge());
+    let factory = RegexFactory::default();
+    let denied = |subject: &str, pattern: &str| {
+        gather_external_module_dependency_violations(
+            &edges,
+            &[factory
+                .path_matcher(subject)
+                .expect("fixture pattern should compile")],
+            &[factory
+                .path_matcher(pattern)
+                .expect("fixture pattern should compile")],
+            true,
+        )
+    };
+
+    let serde = denied("src/platform.rs", "*serde*");
+    assert_eq!(reported(&serde), lines("src/platform.rs", &[10]));
+    assert_eq!(forbidden_modules(&serde), ["serde"]);
+    assert!(denied("src/platform.rs", "*sys").is_empty());
+    assert!(denied("src/**", "*fs").is_empty());
+
+    let chrono_serde = denied("src/platform.rs", "*::serde");
+    assert_eq!(reported(&chrono_serde), lines("src/platform.rs", &[1, 12]));
+    assert_eq!(forbidden_modules(&chrono_serde), ["chrono::serde"]);
+    let mut std_fs_lines = lines("src/domain.rs", &[2, 5, 9]);
+    std_fs_lines.extend(lines("src/infra.rs", &[2]));
+    assert_eq!(reported(&denied("src/**", "std::fs")), std_fs_lines);
 }
 
 #[test]

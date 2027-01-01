@@ -27,8 +27,9 @@ unchanged, and the new options below are opt-in.
   their dependency this way, 7 of them on `from_reflect.rs`.
 - A path into another crate of the workspace leads to the module it names there, such as
   `kernel/src/telemetry.rs` for `kernel::telemetry::emit`, instead of that crate's root file.
-- External module patterns such as `matching("std::fs")` match the paths that references name in
-  a crate, where they matched nothing.
+- External module patterns with `::`, such as `matching("std::fs")`, match the paths that
+  references name in a crate, where they matched nothing. A pattern without `::` still matches
+  crate names only.
 - `./src/db/**` and `src/db/` match what `src/db/**` matches, where they matched nothing. A glob
   with braces, such as `src/{db,cache}/**`, is an invalid pattern, also in `.archignore` and in
   `Pattern::glob`, where it matched nothing; a brace line in `.archignore` makes every check return
@@ -81,12 +82,15 @@ unchanged, and the new options below are opt-in.
   `matching("std::collections")` rejected every use of `std`. A violation lists only the
   references that fail the rule, and a denylist failure names the forbidden module
   (`depends on forbidden external module 'std::fs'`). A leading or trailing `::` in a pattern is
-  dropped. `DependencyLocation::external_path`, `DependencyReference::external_path`,
+  dropped. A pattern without `::` names a crate and is matched against the crate name only, as
+  in 1.0, so `*serde*` still selects `serde_json` and not `chrono::serde`, and `*fs` does not
+  select `std::fs`; `*::serde` selects the module in any crate.
+  `DependencyLocation::external_path`, `DependencyReference::external_path`,
   `ExternalModuleDependencyViolation::forbidden_modules` and `PatternTarget::ModulePath` expose
-  the paths and patterns. `gather_external_module_dependency_violations` matches its filters and
-  their exclusions against every module on a path, from the crate name on, so a filter built for
-  crate names, such as `RegexFactory::default().path_matcher("std")`, still matches every
-  reference into `std`.
+  the paths and patterns. `gather_external_module_dependency_violations` treats its filters and
+  their exclusions the same way, so a filter built for crate names, such as
+  `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`, and a
+  filter whose pattern contains `::` matches the modules on a path.
 - Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
   that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
   matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern wherever a glob is

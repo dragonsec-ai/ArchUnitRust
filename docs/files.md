@@ -66,8 +66,9 @@ too.
 External rules judge each reference into another crate by the path it names there, starting with
 the crate's name as Rust code sees it. A pattern matches the path it names and every path below
 it: `std` covers everything in `std`, and `std::fs` covers `std::fs::read_to_string`, also where
-the code writes `fs::read_to_string` after `use std::fs;`. Repeated `matching` calls are OR
-alternatives:
+the code writes `fs::read_to_string` after `use std::fs;`. A pattern without `::` names crates
+only, as in 1.0, so `*serde*` matches `serde_json`, but not `chrono::serde`, which `*::serde`
+matches. Repeated `matching` calls are OR alternatives:
 
 ```rust
 use archunit::{Checkable, project_files};

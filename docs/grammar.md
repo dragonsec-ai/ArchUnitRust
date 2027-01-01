@@ -72,7 +72,8 @@ selector repeats: `in_folder("src/shared").with_name("types.rs")` selects only
 `src/shared/types.rs`, and two `in_path` calls select only the files that match both. It has no
 `in_file`: a path without glob metacharacters, such as `in_path("src/db.rs")`, names one file.
 `depend_on_external_modules()` accepts repeated `matching` globs for paths into external crates,
-such as `serde` or `std::fs`; each also matches the paths below the one it names.
+such as `serde` or `std::fs`; each also matches the paths below the one it names, and a glob
+without `::` is matched against crate names only.
 
 ```rust
 use archunit::{Checkable, project_files};

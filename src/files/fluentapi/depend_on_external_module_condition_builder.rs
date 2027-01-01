@@ -48,7 +48,9 @@ impl DependOnExternalModuleConditionBuilder {
     /// The pattern is a glob for a path into a crate, from the name the code uses for the crate
     /// on. It matches the path it names and every path below it: `std` matches everything in
     /// `std`, and `std::fs` matches `std::fs::read_to_string`, also when the code writes
-    /// `fs::read_to_string` after `use std::fs;`.
+    /// `fs::read_to_string` after `use std::fs;`. A pattern without `::` names a crate and is
+    /// matched against crate names only, so `*serde*` matches the paths into `serde_json` but not
+    /// `chrono::serde`. To match a module in any crate, write `*::serde`.
     pub fn matching(
         self,
         pattern: impl Into<crate::common::PatternSpec>,
