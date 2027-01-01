@@ -35,14 +35,14 @@ upgrade can report new violations, and failure messages have a new format.
 Add [`archunit`](https://crates.io/crates/archunit) as a development dependency. It requires Rust 1.85 or newer.
 
 ```console
-cargo add --dev archunit@1.0.0
+cargo add --dev archunit@1.1.0
 ```
 
 You can also add the dependency in `Cargo.toml`.
 
 ```toml
 [dev-dependencies]
-archunit = "1.0.0"
+archunit = "1.1.0"
 ```
 
 ### Add a test

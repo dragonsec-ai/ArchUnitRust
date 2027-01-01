@@ -5,6 +5,10 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+
+- Release prepared from [d84c662](https://github.com/LukasNiessen/ArchUnitRust/commit/d84c662cd29e833b293c7330bebcdf45f341d4f7).
+
 Cycle rules are the most likely to start failing after the upgrade, because more modules are read
 now and a path through a `pub use` re-export also depends on the file that defines the name. To
 leave out `mod` declarations and re-exports of names from submodules, use
@@ -239,7 +243,7 @@ that failed can pass. Defaults are unchanged, and the new options below are opt-
 - Conditional compilation branches are modeled as a conservative union.
 - Dependency nodes are source files rather than individual Rust items.
 
-[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/LukasNiessen/ArchUnitRust/compare/v1.1.0...HEAD
 [0.0.1]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.1
 
 [0.0.2]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.2
@@ -259,3 +263,5 @@ that failed can pass. Defaults are unchanged, and the new options below are opt-
 [0.0.9]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v0.0.9
 
 [1.0.0]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v1.0.0
+
+[1.1.0]: https://github.com/LukasNiessen/ArchUnitRust/releases/tag/v1.1.0
