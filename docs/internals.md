@@ -38,19 +38,23 @@ Modules declared inside a macro call are part of the module tree. When the input
 module-level macro call declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the
 input is read as items of the calling module: the whole input when it parses as the contents of a
 file, inner attributes included, or else every brace-delimited group, which covers each branch of
-`cfg_if!`. Since `cfg` is not evaluated, every file that `cfg` can pick for a module is read: a
-second declaration under another `#[cfg]` or in a macro call, and each file named by
-`#[cfg_attr(..., path = "...")]`. Such an alternative file is read in its module, while paths to the
-module lead to the first file. A file named by `#[path]` declares its modules as its siblings, as
-rustc reads it. A declaration in a macro call whose file is missing is skipped, since the macro can
-drop it.
+`cfg_if!`. The items of a branch keep the branch's `cfg`, as `mod tests;` keeps `#[cfg(test)]` in
+`cfg_if! { if #[cfg(test)] { mod tests; } }`. Since `cfg` is not evaluated, every file that `cfg`
+can pick for a module is read: a second declaration under another `#[cfg]` or in a macro call, and
+each file named by `#[cfg_attr(..., path = "...")]`. Such an alternative file is read in its
+module, while paths to the module lead to the first file. A file named by `#[path]` declares its
+modules as its siblings, as rustc reads it. A declaration in a macro call whose file is missing is
+skipped, since the macro can drop it.
 
-A file that no `mod` declaration reaches, such as one declared by a `macro_rules!` transcriber, is
-read as the module its location names in the crate whose root directory is closest, preferring a
-library. Each such file gets an `unreached-file` diagnostic that says how it was read, or why it was
-not: no crate root owns its directory, its name is no module name, the module is already read from
-another file, a module around it does not parse, or the file itself does not parse. Diagnostics
-about these files never keep a rule from being checked.
+A file that no `mod` declaration reaches belongs to the crate whose root directory is closest,
+preferring a library. When that crate defines a `macro_rules!` macro whose transcriber declares a
+module, as serde's `crate_root!` declares `pub mod de;`, the file is read as the module its location
+names, since syntax cannot follow the declaration. In any other crate nothing can declare the file,
+so rustc never compiles it, and it is not read. Each such file gets an `unreached-file` diagnostic
+that says how it was read, or why it was not: no crate root owns its directory, no macro of its
+crate declares a module, its name is no module name, the module is already read from another file,
+a module around it does not parse, or the file itself does not parse. Diagnostics about these
+files never keep a rule from being checked.
 
 A path that leads to an import of its module follows the import. After
 `pub use crate::infra::db::Database;` in the crate root, `crate::Database` depends on `lib.rs`, the

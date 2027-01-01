@@ -16,8 +16,8 @@ use super::{
     dependency::{LogicalModule, RawReference, ReferenceOrigin},
     ignore_directive::{DeclarationSpan, IgnoredDeclarations},
     reference_visitor::{
-        VisitedReference, item_position, module_items_in_macro, nests_too_deeply,
-        references_in_attributes, references_in_item, references_in_macro_call,
+        VisitedReference, defines_module_declaring_macro, item_position, module_items_in_macro,
+        nests_too_deeply, references_in_attributes, references_in_item, references_in_macro_call,
         written_extern_crate, written_use, written_visibility,
     },
     test_code::{TestCode, is_test_only, item_attributes},
@@ -62,6 +62,7 @@ pub(crate) fn extract_raw_dependencies(
         test_modules: BTreeSet::new(),
         test_files: BTreeSet::new(),
         walked_files: BTreeSet::new(),
+        macro_declaring_crates: BTreeSet::new(),
     };
 
     for target in project.source_targets(options) {
@@ -187,6 +188,9 @@ struct ModuleExtractor<'a> {
     test_files: BTreeSet<String>,
     /// Every file whose items are read.
     walked_files: BTreeSet<String>,
+    /// The root modules of the crates that define a `macro_rules!` macro whose transcriber
+    /// declares a module file, as serde's `crate_root!` does.
+    macro_declaring_crates: BTreeSet<LogicalModule>,
 }
 
 /// The root module of a crate and the directory its `mod` declarations start from.
@@ -389,10 +393,10 @@ impl ModuleExtractor<'_> {
         }
     }
 
-    /// Reads every file that no `mod` declaration reached as the module its location names, as
-    /// when a `macro_rules!` macro declares the modules, and reports each such file with an
-    /// unreached-file diagnostic. Shallower files go first, so that a `mod.rs` file leads to the
-    /// files it declares.
+    /// Reads every file that no `mod` declaration reached as the module its location names, when
+    /// its crate defines a `macro_rules!` macro that declares modules, and reports each such file
+    /// with an unreached-file diagnostic. Shallower files go first, so that a `mod.rs` file leads
+    /// to the files it declares.
     fn read_unreached_files(&mut self) {
         let mut unreached = self
             .available
@@ -446,6 +450,9 @@ impl ModuleExtractor<'_> {
     /// Reads a file that no `mod` declaration reached as the module that its location names in
     /// the crate whose root directory is closest, and returns the module and crate, or `None` for
     /// a file in a module that compiles only for tests.
+    ///
+    /// Only a crate that defines a `macro_rules!` macro that declares modules reads such a file.
+    /// In any other crate no declaration can lead to the file, so rustc never compiles it either.
     fn read_unreached_file(
         &mut self,
         path: &Path,
@@ -495,6 +502,12 @@ impl ModuleExtractor<'_> {
                     module_path(&ancestor.segments)
                 ));
             }
+        }
+        if !self.macro_declaring_crates.contains(&root.module) {
+            return Err(format!(
+                "no macro_rules! macro of crate {} declares a module",
+                root.name
+            ));
         }
         let module = LogicalModule {
             segments,
@@ -647,6 +660,12 @@ impl ModuleExtractor<'_> {
                     self.collect_extern_crate(item_extern, source, module, context.origin);
                 }
                 Item::Macro(item_macro) => {
+                    if defines_module_declaring_macro(item_macro) {
+                        self.macro_declaring_crates.insert(LogicalModule {
+                            segments: Vec::new(),
+                            ..module.clone()
+                        });
+                    }
                     if let Some(macro_items) = module_items_in_macro(item_macro) {
                         // Items in the input of a macro call that declares modules, as tokio's
                         // `cfg_rt! { pub mod runtime; }` does, are items of this module.

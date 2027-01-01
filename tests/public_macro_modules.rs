@@ -217,3 +217,47 @@ fn an_unreached_file_belongs_to_the_closest_crate_root_preferring_the_library() 
         ]
     );
 }
+
+#[test]
+fn a_crate_whose_macros_declare_no_module_leaves_unreached_files_unread() {
+    // No `mod` declaration reaches `src/old_api.rs`, and no `macro_rules!` macro of the crate
+    // declares a module, so rustc never compiles the file. Its import of `src/db.rs` is no
+    // dependency of the crate, and the rule passes.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dead_file_project");
+    let rule = project_files_in(root.clone())
+        .in_path("src/*api*.rs")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/db.rs");
+    assert_passes!(rule);
+
+    let project = locate_project_from(&ProjectLocator::from_path(&root))
+        .expect("dead-file fixture should be discoverable");
+    let extraction = extract_graph(&project, SourceOptions::default())
+        .expect("dead-file fixture should extract");
+    let reports = extraction
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.kind(),
+                diagnostic.source(),
+                diagnostic.detail().unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reports,
+        [(
+            ExtractionDiagnosticKind::UnreachedFile,
+            "src/old_api.rs",
+            "no mod declaration reaches the file and no macro_rules! macro of crate \
+             archunit_dead_file_fixture declares a module, so it is not read",
+        )]
+    );
+    assert!(
+        dependency_lines(&extraction)
+            .iter()
+            .all(|line| !line.starts_with("src/old_api.rs"))
+    );
+}
