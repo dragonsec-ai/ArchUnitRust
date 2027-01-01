@@ -53,10 +53,14 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
 - The cycle rule lists the shortest cycle through each file on a cycle instead of every elementary
   cycle, and `project_shortest_cycles` returns those cycles. Cycle searches no longer recurse, so a
   long ring of modules cannot overflow the stack.
-- Target selectors after `depend_on_files()` are alternatives, as the README and the guides
-  always said: a dependency matches the targets when it matches any one of them. They had to match
-  all at once, so a rule with two targets, such as `.in_path("src/db/**").in_path("src/cache/**")`,
-  never found a violation, and an allowlist with two targets rejected every dependency.
+- Repeated target selectors of one kind after `depend_on_files()`, such as
+  `.in_path("src/db/**").in_path("src/cache/**")`, are alternatives, as the README and the guides
+  said: a dependency matches when it matches any one of them. They had to match the same file, so
+  such a denylist never found a violation and such an allowlist rejected every dependency.
+  Selectors of different kinds still narrow one another, as in 1.0:
+  `.in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`. The `Rule:`
+  line joins alternatives with "or". `gather_file_dependency_violations` still requires a target
+  to match every object filter.
 - Globs drop `.` segments, so `./src/db/**` matches what `src/db/**` matches, and a path selector
   that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
   matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern. Each of these

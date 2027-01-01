@@ -553,8 +553,10 @@ For file rules, each stage has a small, fixed vocabulary:
 | Conditions | `have_no_cycles`, `have_name`, `be_in_folder`, `be_in_path`, `depend_on_files`, `depend_on_external_modules`, `adhere_to` |
 | Execute | `assert_passes!(rule)`, `rule.check()`, or `rule.check_with(&options)` |
 
-Chained subject selectors use AND semantics. Target selectors after `depend_on_files()` use OR
-semantics. A positive dependency condition is an allowlist for every outgoing dependency; a
+Chained subject selectors use AND semantics. Target selectors after `depend_on_files()` of different
+kinds narrow the targets too, so `in_folder("src/shared").with_name("types.rs")` selects only
+`src/shared/types.rs`, while repeated selectors of one kind, such as two `in_path` calls, are OR
+alternatives. A positive dependency condition is an allowlist for every outgoing dependency; a
 negated dependency condition is a denylist. Plain strings are case-sensitive, complete-candidate
 globs: `*` stays within one path segment, while `**` crosses separators. Builders consume and
 return values, so clone a partial builder when several rules share a scope.

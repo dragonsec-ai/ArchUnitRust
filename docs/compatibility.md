@@ -41,7 +41,9 @@ fresh standalone Cargo consumer on that toolchain in addition to the repository'
   forward slashes. External nodes use the Cargo-visible crate name, and external module patterns
   match the path each reference names in its crate. Globs and regular expressions
   match the complete selected value and are case-sensitive by default. Chained selectors narrow the
-  selection, any matching exclusion removes a file, and `in_file` takes an exact path.
+  selection, except that repeated dependency target selectors of one kind, such as two `in_path`
+  calls after `depend_on_files()`, are alternatives. Any matching exclusion removes a file, and
+  `in_file` takes an exact path.
   See [patterns and identifiers](patterns.md) for the selector variants.
 - **Default scope.** Production Cargo targets are selected by default. Development targets are
   opt-in. The workspace root's `.archignore` applies to file rules, extraction, metrics, and

@@ -39,34 +39,28 @@ fn positive_mood_is_an_allowlist_for_subject_outgoing_dependencies() {
 }
 
 #[test]
-fn negated_mood_is_a_denylist_and_chained_object_selectors_are_alternatives() {
-    // The README and the guides promise OR: a dependency is forbidden when its target matches
-    // any one of the selectors. Two selectors once had to match the same file, so this rule
-    // passed although `api.rs` imports both files.
+fn negated_mood_is_a_denylist_and_object_selectors_of_different_kinds_narrow_the_targets() {
     let rule = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should_not()
         .depend_on_files()
         .in_folder("crates/app/source/api")
-        .with_name("shared.rs");
+        .with_name("model.rs");
 
     let violations = rule
         .check()
         .expect("fixture file-dependency rule should execute");
-    let targets = violations
-        .iter()
-        .filter_map(Violation::as_file_dependency)
-        .inspect(|violation| assert!(violation.is_negated))
-        .map(|violation| violation.dependency.target_label.as_str())
-        .collect::<Vec<_>>();
+    let data = violations
+        .first()
+        .and_then(Violation::as_file_dependency)
+        .expect("the forbidden model dependency should be reported");
 
+    assert_eq!(violations.len(), 1);
     assert_eq!(
-        targets,
-        [
-            "crates/app/source/api/model.rs",
-            "crates/app/source/shared.rs"
-        ]
+        data.dependency.target_label,
+        "crates/app/source/api/model.rs"
     );
+    assert!(data.is_negated);
     assert_eq!(rule.object_filters().len(), 2);
     assert_eq!(
         rule.object_filters()[0].target(),
@@ -75,20 +69,66 @@ fn negated_mood_is_a_denylist_and_chained_object_selectors_are_alternatives() {
     assert_eq!(rule.object_filters()[1].target(), PatternTarget::Filename);
 }
 
+fn forbidden_or_unlisted_targets(rule: &DependOnFileCondition) -> Vec<String> {
+    rule.check()
+        .expect("fixture file-dependency rule should execute")
+        .iter()
+        .filter_map(Violation::as_file_dependency)
+        .map(|violation| violation.dependency.target_label.clone())
+        .collect()
+}
+
 #[test]
-fn positive_mood_allows_a_dependency_that_matches_any_object_selector() {
+fn an_allowlist_with_selectors_of_different_kinds_allows_only_targets_that_match_each_kind() {
+    // `shared.rs` is in the allowed folder but has another name, so it stays a violation.
     let rule = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should()
+        .depend_on_files()
+        .in_folder("crates/app/source/**")
+        .with_name("model.rs");
+
+    assert_eq!(
+        forbidden_or_unlisted_targets(&rule),
+        ["crates/app/source/shared.rs"]
+    );
+}
+
+#[test]
+fn repeated_object_selectors_of_one_kind_are_alternatives() {
+    let denylist = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should_not()
+        .depend_on_files()
+        .in_path("crates/app/source/api/model.rs")
+        .in_path("crates/app/source/shared.rs");
+    let allowlist = project_files_in(fixture_root())
         .in_file("crates/app/source/api.rs")
         .should()
         .depend_on_files()
         .in_path("crates/app/source/api/model.rs")
         .in_path("crates/app/source/shared.rs");
+    // A repeated kind stays one alternative among the other kinds' selectors.
+    let mixed = project_files_in(fixture_root())
+        .in_file("crates/app/source/api.rs")
+        .should_not()
+        .depend_on_files()
+        .in_path("crates/app/source/api/**")
+        .with_name("model.rs")
+        .in_path("crates/app/source/shared.rs");
 
-    let violations = rule
-        .check()
-        .expect("fixture file-dependency rule should execute");
-
-    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        forbidden_or_unlisted_targets(&denylist),
+        [
+            "crates/app/source/api/model.rs",
+            "crates/app/source/shared.rs"
+        ]
+    );
+    assert!(forbidden_or_unlisted_targets(&allowlist).is_empty());
+    assert_eq!(
+        forbidden_or_unlisted_targets(&mixed),
+        ["crates/app/source/api/model.rs"]
+    );
 }
 
 #[test]

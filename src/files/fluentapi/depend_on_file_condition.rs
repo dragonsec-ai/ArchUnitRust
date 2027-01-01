@@ -1,5 +1,5 @@
 use crate::checkable::{execute_logged_check, finish_dependency_check};
-use crate::common::fluentapi::{RuleRationale, filter_phrase, list_phrase, subject_phrase};
+use crate::common::fluentapi::{RuleRationale, subject_phrase, target_selector_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
@@ -7,7 +7,7 @@ use crate::{
         RuleDescription, UserError, extract_graph_with_options, locate_project_from,
         per_internal_edge, project_edges,
     },
-    files::gather_file_dependency_violations,
+    files::assertion::gather_file_dependency_violations_per_selector_kind,
 };
 
 use super::{
@@ -16,6 +16,12 @@ use super::{
 };
 
 /// Executable rule over dependencies between project files.
+///
+/// Target selectors of different kinds narrow one another: a dependency target must match
+/// `with_name`, `in_folder` and `in_path`, as far as the rule has selectors of that kind. Repeated
+/// selectors of one kind are alternatives, so `in_path("src/db/**").in_path("src/cache/**")`
+/// selects both directories, while `in_folder("src/shared").with_name("types.rs")` selects only
+/// `src/shared/types.rs`.
 #[derive(Debug, Clone)]
 #[must_use = "an architecture rule has no effect until it is checked"]
 pub struct DependOnFileCondition {
@@ -69,7 +75,8 @@ impl DependOnFileCondition {
 
     /// Returns the dependency-target filters in chain order.
     ///
-    /// These filters combine with OR semantics.
+    /// Filters of one [`crate::PatternTarget`] are alternatives, and filters of different targets
+    /// narrow one another.
     #[must_use]
     pub fn object_filters(&self) -> &[Filter] {
         &self.object_filters
@@ -89,22 +96,22 @@ impl DependOnFileCondition {
             .or(self.object_selector_error.as_ref())
     }
 
-    /// Adds dependency target files by filename. Each target selector is an alternative: a
-    /// dependency matches the rule's targets when it matches any one of them.
+    /// Further restricts dependency targets by filename. Repeated `with_name` selectors are
+    /// alternatives.
     pub fn with_name(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().filename_matcher(pattern);
         self.with_filter(filter)
     }
 
-    /// Adds dependency target files by containing folder. Each target selector is an
-    /// alternative: a dependency matches the rule's targets when it matches any one of them.
+    /// Further restricts dependency targets by containing folder. Repeated `in_folder` selectors
+    /// are alternatives.
     pub fn in_folder(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().folder_matcher(pattern);
         self.with_filter(filter)
     }
 
-    /// Adds dependency target files by complete path. Each target selector is an alternative: a
-    /// dependency matches the rule's targets when it matches any one of them.
+    /// Further restricts dependency targets by complete path. Repeated `in_path` selectors are
+    /// alternatives.
     pub fn in_path(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
         let filter = RegexFactory::default().path_matcher(pattern);
         self.with_filter(filter)
@@ -167,7 +174,7 @@ impl Checkable for DependOnFileCondition {
             let edges = project_edges(extraction.graph(), per_internal_edge());
             logger.log_progress(format!("internal dependencies={}", edges.len()))?;
 
-            let violations = gather_file_dependency_violations(
+            let violations = gather_file_dependency_violations_per_selector_kind(
                 &edges,
                 self.subject_filters(),
                 self.object_filters(),
@@ -189,12 +196,7 @@ impl Checkable for DependOnFileCondition {
         let targets = if self.object_filters().is_empty() {
             "files".to_owned()
         } else {
-            let alternatives = self
-                .object_filters()
-                .iter()
-                .map(filter_phrase)
-                .collect::<Vec<_>>();
-            format!("files {}", list_phrase(&alternatives, "or"))
+            format!("files {}", target_selector_phrase(self.object_filters()))
         };
         let description = RuleDescription::new(format!("{subject} {relation} {targets}"))
             .with_filters(self.subject_filters())
@@ -209,7 +211,7 @@ mod tests {
     use crate::{common::PatternTarget, files::project_files_in};
 
     #[test]
-    fn object_selectors_chain_immutably_as_alternatives() {
+    fn object_selectors_chain_immutably() {
         let base = project_files_in("examples/layered")
             .should_not()
             .depend_on_files()
