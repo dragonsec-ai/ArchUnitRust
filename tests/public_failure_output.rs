@@ -77,6 +77,35 @@ Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
 }
 
 #[test]
+fn the_readme_quickstart_rule_names_the_module_file_and_the_directory() {
+    let rule = project_files_in(fixture("module_file_project"))
+        .in_path("src/api/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/database.rs")
+        .in_path("src/database/**")
+        .because("handlers reach the database only through the application layer");
+
+    assert_eq!(
+        failure_of(&rule),
+        format!(
+            r"Found 1 architecture violation:
+
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database.rs' or in path 'src/database/**'
+Because:  handlers reach the database only through the application layer
+Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
+          'src/database.rs' = /\A(?:src/database\.rs)\z/
+          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
+
+  1. File 'src/api/handlers.rs' depends on forbidden file 'src/database.rs'.
+     src/api/handlers.rs:1:1 -> src/database.rs   use crate::database::connect
+
+{CLOSING_NOTE}"
+        )
+    );
+}
+
+#[test]
 fn a_layer_failure_keeps_a_reason_given_before_the_layers() {
     let rule = project_layers_in(fixture("layered_project"))
         .because("controllers delegate to services")
@@ -96,9 +125,9 @@ fn a_layer_failure_keeps_a_reason_given_before_the_layers() {
 
 Rule:     layers 'api' (in path 'src/api/**'), 'application' (in path 'src/application/**') and 'database' (in path 'src/database/**'), where 'api' may only depend on 'application'
 Because:  controllers delegate to services
-Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?|src/api\.rs)\z/
-          'src/application/**' = /\A(?:src/application(?:/.*)?|src/application\.rs)\z/
-          'src/database/**' = /\A(?:src/database(?:/.*)?|src/database\.rs)\z/
+Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
+          'src/application/**' = /\A(?:src/application(?:/.*)?)\z/
+          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
 
   1. Layer 'api' depends on layer 'database', which is outside its allowed layer set.
      src/api/mod.rs:2:1 -> src/database/repository.rs   use crate::database::repository::Repository

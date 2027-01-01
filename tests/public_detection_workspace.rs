@@ -94,20 +94,26 @@ fn domain_must_not_reach_the_storage_module_through_its_file_or_directory() {
         .should_not()
         .depend_on_files()
         .in_path("app/src/storage/**");
+    let whole_module = project_files_in(workspace())
+        .in_path("app/src/domain/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("app/src/storage.rs")
+        .in_path("app/src/storage/**");
 
     let storage_rs = [
         "File 'app/src/domain/v5_storage_2018.rs' depends on forbidden file 'app/src/storage.rs'.",
         "  app/src/domain/v5_storage_2018.rs:2:1 -> app/src/storage.rs   use crate::storage::SqlStore",
         "  app/src/domain/v5_storage_2018.rs:5:5 -> app/src/storage.rs   SqlStore::open",
     ];
-    assert_eq!(rendered(&module_file), storage_rs);
-    let mut both = storage_rs.to_vec();
-    both.extend([
+    let sql_rs = [
         "File 'app/src/domain/v5_storage_2018.rs' depends on forbidden file 'app/src/storage/sql.rs'.",
         "  app/src/domain/v5_storage_2018.rs:2:1 -> app/src/storage/sql.rs   use crate::storage::SqlStore",
         "  app/src/domain/v5_storage_2018.rs:5:5 -> app/src/storage/sql.rs   SqlStore::open",
-    ]);
-    assert_eq!(rendered(&directory), both);
+    ];
+    assert_eq!(rendered(&module_file), storage_rs);
+    assert_eq!(rendered(&directory), sql_rs);
+    assert_eq!(rendered(&whole_module), [storage_rs, sql_rs].concat());
 }
 
 #[test]

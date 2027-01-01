@@ -230,30 +230,49 @@ fn braces_in_a_glob_are_a_user_error_before_project_location() {
 }
 
 #[test]
-fn the_readme_quickstart_glob_covers_the_module_file_next_to_the_directory() {
+fn the_readme_quickstart_rule_covers_the_module_file_next_to_the_directory() {
     // Since Rust 2018, `src/database.rs` is the file of the module whose other files are in
-    // `src/database/`. The README's `src/database/**` once missed it, so the quickstart rule
-    // passed although `src/api/handlers.rs` calls `crate::database::connect`.
+    // `src/database/`, and `crate::database::connect` leads to it. `src/database/**` matches only
+    // what is in the directory, so the README names the module file as a second alternative.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/module_file_project");
-    let rule = project_files_in(&root)
+    let targets = |rule: DependOnFileCondition| {
+        rule.check()
+            .expect("fixture file-dependency rule should execute")
+            .iter()
+            .filter_map(Violation::as_file_dependency)
+            .map(|violation| {
+                (
+                    violation.dependency.source_label.clone(),
+                    violation.dependency.target_label.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let directory_only = project_files_in(&root)
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
         .in_path("src/database/**");
+    let quickstart = project_files_in(&root)
+        .in_path("src/api/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/database.rs")
+        .in_path("src/database/**");
+    let everything_in_the_module = project_files_in(&root)
+        .in_path("src/api/**")
+        .should()
+        .depend_on_files()
+        .in_path("src/database.rs")
+        .in_path("src/database/**");
 
-    let violations = rule
-        .check()
-        .expect("fixture file-dependency rule should execute");
-    let dependencies = violations
-        .iter()
-        .filter_map(Violation::as_file_dependency)
-        .map(|violation| {
-            (
-                violation.dependency.source_label.as_str(),
-                violation.dependency.target_label.as_str(),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    assert_eq!(dependencies, [("src/api/handlers.rs", "src/database.rs")]);
+    assert!(targets(directory_only).is_empty());
+    assert_eq!(
+        targets(quickstart),
+        [(
+            "src/api/handlers.rs".to_owned(),
+            "src/database.rs".to_owned()
+        )]
+    );
+    assert!(targets(everything_in_the_module).is_empty());
 }

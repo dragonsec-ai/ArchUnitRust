@@ -4,8 +4,8 @@ use archunit::{
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const DOMAIN_MODULES: [&str; 5] = ["files", "graph", "layers", "metrics", "slices"];
-/// The fluent API of each domain, with the module file next to its directory.
-const FLUENT_API: &str = "src/*/fluentapi/**";
+/// The fluent API of each domain: its module file and the files in its directory.
+const FLUENT_API: &str = "src/*/fluentapi**";
 
 #[test]
 fn common_depends_only_on_itself_the_standard_library_and_analysis_toolchain() {
@@ -98,14 +98,10 @@ fn every_architectural_unit_is_free_of_executable_dependency_cycles() {
 fn no_domain_depends_on_its_fluent_api_apart_from_its_facade() {
     for domain in DOMAIN_MODULES {
         let rule = project_files_in(PROJECT_ROOT)
-            .in_path(
-                pattern(format!("src/{domain}/**"))
-                    .except(format!("src/{domain}.rs"))
-                    .except(FLUENT_API),
-            )
+            .in_path(pattern(format!("src/{domain}/**")).except(FLUENT_API))
             .should_not()
             .depend_on_files()
-            .in_path(format!("src/{domain}/fluentapi/**"));
+            .in_path(format!("src/{domain}/fluentapi**"));
 
         assert_passes!(rule);
     }

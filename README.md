@@ -58,6 +58,7 @@ fn api_does_not_reach_database() {
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
+        .in_path("src/database.rs")
         .in_path("src/database/**")
         .because("handlers reach the database only through the application layer");
 
@@ -65,9 +66,13 @@ fn api_does_not_reach_database() {
 }
 ```
 
+`src/database/**` matches only the files in `src/database/`. Without a `src/database/mod.rs`,
+paths to `crate::database` lead to `src/database.rs`, the module file next to that directory, so
+the rule names both. Repeated selectors of one kind are alternatives: a file matches if it matches
+either path.
+
 `because` is optional. It says why the rule exists, and the reason is printed with every failure
-of the rule. A path pattern that ends in `/**` also covers the module file next to the directory,
-so `src/database/**` covers `src/database.rs` as well as everything in `src/database/`.
+of the rule.
 
 ### Run locally and in CI
 
@@ -615,9 +620,10 @@ the quickstart rule fails with the rule, its reason, and the line and column of 
 ```text
 Found 1 architecture violation:
 
-Rule:     files in path 'src/api/**' should not depend on files in path 'src/database/**'
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database.rs' or in path 'src/database/**'
 Because:  handlers reach the database only through the application layer
 Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
+          'src/database.rs' = /\A(?:src/database\.rs)\z/
           'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
 
   1. File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'.

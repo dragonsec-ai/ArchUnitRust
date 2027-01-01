@@ -65,10 +65,6 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   that ends with `/` names a directory: `in_path("src/db/")` matches what `in_path("src/db/**")`
   matches. Braces such as `src/{db,cache}/**` are rejected as an invalid pattern. Each of these
   once matched no file, and on the target side of a rule that meant a silent pass.
-- A path pattern that ends in `/**` also matches the module file next to the directory, so the
-  README quickstart's `in_path("src/database/**")` covers `src/database.rs`, the module's file in
-  the Rust 2018 layout. Paths to `crate::database` lead to that file, so the quickstart rule passed
-  although handlers called the database. The `Compiled:` line shows the extra alternative.
 - A path that leads to an import of its module also depends on the file that defines the name:
   after `pub use crate::infra::db::Database;` in the crate root, `use crate::Database;` is a
   dependency on `infra/db.rs` as well as on `lib.rs`. A facade hid such dependencies from rules

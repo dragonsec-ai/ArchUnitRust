@@ -46,11 +46,10 @@ Plain string selectors are case-sensitive globs matched against the complete can
 Backslashes in glob input are normalized as path separators, and `.` segments such as a leading
 `./` are dropped. Because matching is anchored, use `**` deliberately when a prefix or suffix is
 unconstrained. A path selector that ends with `/` names a directory: `in_path("src/db/")` matches
-what `in_path("src/db/**")` matches. A path selector that ends with `/**` also matches the module
-file next to the directory, because since Rust 2018 `src/db.rs` is the file of the module whose
-other files are in `src/db/`: `in_path("src/db/**")` compiles to
-`\A(?:src/db(?:/.*)?|src/db\.rs)\z`. Folder and name selectors are not changed by this. Braces are no glob syntax, so `src/{db,cache}/**` is rejected
-with a message instead of matching nothing; write one selector for each alternative.
+what `in_path("src/db/**")` matches. Neither matches `src/db.rs`, the module file next to the
+directory, which is where paths to `crate::db` lead when the crate has no `src/db/mod.rs`. Braces
+are no glob syntax, so `src/{db,cache}/**` is rejected with a message instead of matching nothing;
+write one selector for each alternative.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};
