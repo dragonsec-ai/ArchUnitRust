@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CargoProject, DependencyLocation, Edge, ExtractionDiagnostic, ExtractionDiagnosticKind, Graph,
@@ -16,6 +16,7 @@ pub struct GraphExtraction {
     graph: Graph,
     diagnostics: Vec<ExtractionDiagnostic>,
     path_blockers: BlockingDiagnosticsBySource,
+    module_facades: ModuleFacades,
 }
 
 impl GraphExtraction {
@@ -23,11 +24,13 @@ impl GraphExtraction {
         graph: Graph,
         diagnostics: Vec<ExtractionDiagnostic>,
         path_blockers: BlockingDiagnosticsBySource,
+        module_facades: ModuleFacades,
     ) -> Self {
         Self {
             graph,
             diagnostics,
             path_blockers,
+            module_facades,
         }
     }
 
@@ -47,6 +50,11 @@ impl GraphExtraction {
     #[must_use]
     pub fn into_graph(self) -> Graph {
         self.graph
+    }
+
+    /// Returns where the graph's modules declare a child or re-export a name from a submodule.
+    pub(crate) const fn module_facades(&self) -> &ModuleFacades {
+        &self.module_facades
     }
 
     pub(crate) fn require_complete_for(
@@ -99,6 +107,36 @@ impl GraphExtraction {
     }
 }
 
+/// The locations of the `mod` declarations and of the `pub use` re-exports of names from
+/// submodules in a graph, by source and target file. Together they make up the facades of modules,
+/// which cycle rules can ignore.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ModuleFacades(BTreeMap<String, BTreeMap<String, BTreeSet<DependencyLocation>>>);
+
+impl ModuleFacades {
+    pub(crate) fn insert(&mut self, edge: &Edge, location: DependencyLocation) {
+        self.0
+            .entry(edge.source.clone())
+            .or_default()
+            .entry(edge.target.clone())
+            .or_default()
+            .insert(location);
+    }
+
+    /// Returns whether `location` of the edge from `source` to `target` belongs to a facade.
+    pub(crate) fn contains(
+        &self,
+        source: &str,
+        target: &str,
+        location: &DependencyLocation,
+    ) -> bool {
+        self.0
+            .get(source)
+            .and_then(|targets| targets.get(target))
+            .is_some_and(|locations| locations.contains(location))
+    }
+}
+
 /// Extracts one deterministic graph from the selected Cargo project targets.
 ///
 /// Every discovered Rust source receives a marker self-edge, apart from a file that production
@@ -114,6 +152,7 @@ pub(crate) fn extract_graph_uncached(
         dependencies,
         path_blockers,
         test_files,
+        module_facades: facade_references,
     } = extract_dependencies_from_sources(project, options, &sources);
     let mut edges = sources
         .iter()
@@ -121,30 +160,36 @@ pub(crate) fn extract_graph_uncached(
         .map(|source| Edge::self_edge(source.identifier()))
         .collect::<Vec<_>>();
 
-    edges.extend(dependencies.references().iter().filter_map(|reference| {
-        reference.target().map(|target| {
-            let mut location = DependencyLocation::new(
-                reference.line(),
-                reference.column(),
-                reference.kind(),
-                reference.written(),
-            );
-            if let Some(path) = reference.external_path() {
-                location = location.with_external_path(path);
-            }
-            Edge::new(
-                reference.source(),
-                target.as_str(),
-                target.is_external(),
-                [reference.kind()],
-            )
-            .with_locations([location])
-        })
-    }));
+    let mut module_facades = ModuleFacades::default();
+    for reference in dependencies.references() {
+        let Some(target) = reference.target() else {
+            continue;
+        };
+        let mut location = DependencyLocation::new(
+            reference.line(),
+            reference.column(),
+            reference.kind(),
+            reference.written(),
+        );
+        if let Some(path) = reference.external_path() {
+            location = location.with_external_path(path);
+        }
+        let edge = Edge::new(
+            reference.source(),
+            target.as_str(),
+            target.is_external(),
+            [reference.kind()],
+        );
+        if !edge.is_self_edge() && facade_references.contains(reference) {
+            module_facades.insert(&edge, location.clone());
+        }
+        edges.push(edge.with_locations([location]));
+    }
 
     Ok(GraphExtraction::new(
         Graph::from_edges(edges),
         dependencies.diagnostics().to_vec(),
         path_blockers,
+        module_facades,
     ))
 }

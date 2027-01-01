@@ -115,7 +115,7 @@ fn domain_must_not_reach_the_storage_module_through_its_file_or_directory() {
 fn cycles_are_reported_and_a_parent_with_its_child_is_none() {
     // Cases 7a (two files, one leg in a signature and a body) and 7b (four files through
     // `use super::...`). C4: `domain/order.rs` uses its parent's error type while the parent
-    // declares and re-exports it.
+    // declares and re-exports it, which is no cycle once the rule ignores module facades.
     let cycles = project_files_in(workspace())
         .in_path("app/src/cyc/**")
         .should()
@@ -135,11 +135,22 @@ fn cycles_are_reported_and_a_parent_with_its_child_is_none() {
             "  app/src/cyc/four_z.rs:2:1 -> app/src/cyc/four_w.rs   use super::four_w::W",
         ]
     );
-    assert_passes!(
+    let domain = || {
         project_files_in(workspace())
             .in_path("app/src/domain**")
             .should()
             .have_no_cycles()
+    };
+    assert_passes!(domain().ignoring_module_facades());
+    // Every dependency counts by default, as in 1.0.
+    assert_eq!(
+        rendered(&domain()),
+        [
+            "Cycle: app/src/domain.rs -> app/src/domain/order.rs -> app/src/domain.rs.",
+            "  app/src/domain.rs:1:1 -> app/src/domain/order.rs   mod order",
+            "  app/src/domain.rs:8:1 -> app/src/domain/order.rs   pub use order::Order",
+            "  app/src/domain/order.rs:2:1 -> app/src/domain.rs   use super::DomainError",
+        ]
     );
 }
 

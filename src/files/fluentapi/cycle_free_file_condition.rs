@@ -5,8 +5,9 @@ use crate::common::fluentapi::{RuleRationale, list_phrase, subject_phrase};
 use crate::{
     checkable::{CheckResult, Checkable},
     common::{
-        ArchUnitError, CheckOptions, Edge, Filter, Graph, ImportKind, PatternError, ProjectLocator,
-        ProjectedEdge, RuleDescription, UserError, extract_graph_with_options, locate_project_from,
+        ArchUnitError, CheckOptions, DependencyLocation, Edge, Filter, Graph, ImportKind,
+        PatternError, ProjectLocator, ProjectedEdge, RuleDescription, UserError,
+        extract_graph_with_options, extraction::ModuleFacades, locate_project_from,
         per_internal_edge, project_edges, project_shortest_cycles,
     },
     files::{MatchPatternFileConditionBuilder, gather_cycle_violations},
@@ -19,23 +20,25 @@ use super::file_rule_support::{empty_selection_violation, selected_nodes};
 /// Its violations are the shortest cycle through each selected file that is part of a cycle, as
 /// returned by [`crate::project_shortest_cycles`], rather than every elementary cycle.
 ///
-/// By default, `mod` declarations and `pub use` re-exports do not count: a parent that declares
-/// `mod child;` and re-exports the child's API while the child uses the parent's types is how
-/// Rust modules are built, not a dependency cycle. [`Self::including_dependency_kinds`] counts
-/// them again.
+/// Every dependency counts, including `mod` declarations and `pub use` re-exports, so a parent
+/// that declares and re-exports a child which uses the parent's types forms a cycle with it.
+/// [`Self::ignoring_module_facades`] leaves out such declarations and re-exports of a module's own
+/// submodules, and [`Self::excluding_dependency_kinds`] leaves out whole syntax kinds.
 #[derive(Debug, Clone)]
 #[must_use = "an architecture rule has no effect until it is checked"]
 pub struct CycleFreeFileCondition {
     condition: MatchPatternFileConditionBuilder,
     excluded_dependency_kinds: Vec<ImportKind>,
+    ignore_module_facades: bool,
     rationale: RuleRationale,
 }
 
 impl CycleFreeFileCondition {
-    pub(super) fn new(condition: MatchPatternFileConditionBuilder) -> Self {
+    pub(super) const fn new(condition: MatchPatternFileConditionBuilder) -> Self {
         Self {
             condition,
-            excluded_dependency_kinds: DEFAULT_EXCLUDED_DEPENDENCY_KINDS.to_vec(),
+            excluded_dependency_kinds: Vec::new(),
+            ignore_module_facades: false,
             rationale: RuleRationale::new(),
         }
     }
@@ -48,11 +51,13 @@ impl CycleFreeFileCondition {
         self
     }
 
-    /// Excludes Rust dependency syntax kinds from this cycle rule, in addition to `mod`
-    /// declarations and `pub use` re-exports, which are excluded by default.
+    /// Excludes Rust dependency syntax kinds from this cycle rule.
     ///
     /// When one source-target pair has both excluded and retained kinds, the dependency remains in
-    /// the cycle graph with only its retained evidence.
+    /// the cycle graph with only its retained evidence. This is useful for separating structural
+    /// `mod` and `pub use` ownership from executable `use` and path dependencies. To leave out
+    /// only the declarations and re-exports of a module's own submodules, use
+    /// [`Self::ignoring_module_facades`].
     pub fn excluding_dependency_kinds(
         mut self,
         kinds: impl IntoIterator<Item = ImportKind>,
@@ -63,19 +68,18 @@ impl CycleFreeFileCondition {
         self
     }
 
-    /// Counts dependency syntax kinds that this cycle rule would ignore, such as the `mod`
-    /// declarations and `pub use` re-exports it ignores by default.
+    /// Ignores the facades of modules: every `mod` declaration, and every `pub use` re-export of
+    /// a name from a module below the re-exporting one, such as `pub use order::Order;` after
+    /// `mod order;` or `pub use crate::infra::db::Database;` in the crate root.
     ///
-    /// `including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse])` reports a parent
-    /// module that declares or re-exports a child that uses the parent, as releases before 1.0
-    /// did.
-    pub fn including_dependency_kinds(
-        mut self,
-        kinds: impl IntoIterator<Item = ImportKind>,
-    ) -> Self {
-        let included = kinds.into_iter().collect::<Vec<_>>();
-        self.excluded_dependency_kinds
-            .retain(|kind| !included.contains(kind));
+    /// A parent that declares and re-exports a child which uses the parent's types then forms no
+    /// cycle with it. A re-export from a sibling, a parent or another crate still counts:
+    /// `pub use crate::engine::Engine;` in `config.rs` still forms a cycle with an `engine.rs`
+    /// that uses `crate::config::Config`. So does every other dependency between the same files,
+    /// such as a `use` import. Re-exports with a restricted visibility, such as
+    /// `pub(crate) use order::Order;`, are `pub use` re-exports too.
+    pub const fn ignoring_module_facades(mut self) -> Self {
+        self.ignore_module_facades = true;
         self
     }
 
@@ -101,6 +105,37 @@ impl CycleFreeFileCondition {
     #[must_use]
     pub fn excluded_dependency_kinds(&self) -> &[ImportKind] {
         &self.excluded_dependency_kinds
+    }
+
+    /// Returns whether this rule ignores the facades of modules, as
+    /// [`Self::ignoring_module_facades`] describes.
+    #[must_use]
+    pub const fn ignores_module_facades(&self) -> bool {
+        self.ignore_module_facades
+    }
+
+    /// Names the syntax this rule ignores, in the order of [`ImportKind`].
+    fn ignored_syntax(&self) -> Vec<String> {
+        let mut ignored = self
+            .excluded_dependency_kinds
+            .iter()
+            .map(|kind| (*kind, syntax_phrase(*kind)))
+            .collect::<Vec<_>>();
+        if self.ignore_module_facades {
+            for (kind, phrase) in [
+                (ImportKind::PubUse, "`pub use` re-exports from submodules"),
+                (ImportKind::Mod, syntax_phrase(ImportKind::Mod)),
+            ] {
+                if !self.excluded_dependency_kinds.contains(&kind) {
+                    ignored.push((kind, phrase));
+                }
+            }
+            ignored.sort_unstable();
+        }
+        ignored
+            .into_iter()
+            .map(|(_, phrase)| phrase.to_owned())
+            .collect()
     }
 }
 
@@ -138,6 +173,8 @@ impl Checkable for CycleFreeFileCondition {
                 extraction.graph(),
                 &labels,
                 self.excluded_dependency_kinds(),
+                self.ignore_module_facades
+                    .then(|| extraction.module_facades()),
             );
             logger.log_progress(format!("cycles={}", cycles.len()))?;
             finish_dependency_check(&extraction, gather_cycle_violations(cycles), |source| {
@@ -149,14 +186,10 @@ impl Checkable for CycleFreeFileCondition {
     fn rule_description(&self) -> Option<RuleDescription> {
         let subject = subject_phrase("files", self.filters());
         let mut sentence = format!("{subject} should have no cycles");
-        if !self.excluded_dependency_kinds.is_empty() {
-            let kinds = self
-                .excluded_dependency_kinds
-                .iter()
-                .map(|kind| syntax_phrase(*kind).to_owned())
-                .collect::<Vec<_>>();
+        let ignored = self.ignored_syntax();
+        if !ignored.is_empty() {
             sentence.push_str(", ignoring ");
-            sentence.push_str(&list_phrase(&kinds, "and"));
+            sentence.push_str(&list_phrase(&ignored, "and"));
         }
         let description = RuleDescription::new(sentence)
             .with_filters(self.filters())
@@ -164,10 +197,6 @@ impl Checkable for CycleFreeFileCondition {
         Some(description)
     }
 }
-
-/// The dependency kinds that a cycle rule ignores unless it is told to count them, in the order
-/// of [`ImportKind`].
-const DEFAULT_EXCLUDED_DEPENDENCY_KINDS: [ImportKind; 2] = [ImportKind::PubUse, ImportKind::Mod];
 
 /// Names the syntax that produces a dependency kind, such as "`pub use` re-exports".
 const fn syntax_phrase(kind: ImportKind) -> &'static str {
@@ -185,32 +214,48 @@ fn cycles_within(
     graph: &Graph,
     selected: &BTreeSet<String>,
     excluded_dependency_kinds: &[ImportKind],
+    module_facades: Option<&ModuleFacades>,
 ) -> crate::common::ProjectedCycles {
     let edges = project_edges(graph, per_internal_edge())
         .into_iter()
         .filter(|edge| {
             selected.contains(&edge.source_label) && selected.contains(&edge.target_label)
         })
-        .filter_map(|edge| without_dependency_kinds(edge, excluded_dependency_kinds))
+        .filter_map(|edge| {
+            without_ignored_evidence(edge, excluded_dependency_kinds, module_facades)
+        })
         .collect::<Vec<_>>();
     project_shortest_cycles(&edges)
 }
 
-fn without_dependency_kinds(
+/// Returns the edge with only the evidence that the rule counts, or `None` when nothing is left.
+fn without_ignored_evidence(
     edge: ProjectedEdge,
     excluded_dependency_kinds: &[ImportKind],
+    module_facades: Option<&ModuleFacades>,
 ) -> Option<ProjectedEdge> {
     let evidence = edge.cumulated_edges.into_iter().filter_map(|raw| {
+        let counts = |location: &DependencyLocation| {
+            !excluded_dependency_kinds.contains(&location.kind)
+                && !module_facades
+                    .is_some_and(|facades| facades.contains(&raw.source, &raw.target, location))
+        };
+        let locations = raw
+            .locations
+            .iter()
+            .filter(|location| counts(location))
+            .cloned()
+            .collect::<Vec<_>>();
+        // Facades are known by their locations, so a kind of a located edge stays only while a
+        // location of that kind counts.
+        let by_location = module_facades.is_some() && !raw.locations.is_empty();
         let retained = raw
             .import_kinds
             .iter()
             .filter(|kind| !excluded_dependency_kinds.contains(kind))
+            .filter(|kind| !by_location || locations.iter().any(|location| location.kind == *kind))
             .collect::<Vec<_>>();
         (!retained.is_empty()).then(|| {
-            let locations = raw
-                .locations
-                .into_iter()
-                .filter(|location| !excluded_dependency_kinds.contains(&location.kind));
             Edge::new(raw.source, raw.target, raw.external, retained).with_locations(locations)
         })
     });
@@ -223,7 +268,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::checkable::Checkable;
-    use crate::common::{DependencyLocation, Edge, Graph, ImportKind};
+    use crate::common::{DependencyLocation, Edge, Graph, ImportKind, extraction::ModuleFacades};
     use crate::files::project_files_in;
 
     use super::cycles_within;
@@ -248,8 +293,8 @@ mod tests {
         ]);
         let isolated = BTreeSet::from(["src/isolated.rs".to_owned()]);
 
-        assert_eq!(cycles_within(&graph, &all, &[]).len(), 1);
-        assert!(cycles_within(&graph, &isolated, &[]).is_empty());
+        assert_eq!(cycles_within(&graph, &all, &[], None).len(), 1);
+        assert!(cycles_within(&graph, &isolated, &[], None).is_empty());
     }
 
     #[test]
@@ -265,9 +310,15 @@ mod tests {
         ]);
         let selected = BTreeSet::from(["src/child.rs".to_owned(), "src/parent.rs".to_owned()]);
 
-        assert_eq!(cycles_within(&graph, &selected, &[]).len(), 1);
+        assert_eq!(cycles_within(&graph, &selected, &[], None).len(), 1);
         assert!(
-            cycles_within(&graph, &selected, &[ImportKind::Mod, ImportKind::PubUse]).is_empty()
+            cycles_within(
+                &graph,
+                &selected,
+                &[ImportKind::Mod, ImportKind::PubUse],
+                None
+            )
+            .is_empty()
         );
 
         let graph_with_executable_evidence = Graph::from_edges([
@@ -283,6 +334,7 @@ mod tests {
             &graph_with_executable_evidence,
             &selected,
             &[ImportKind::Mod],
+            None,
         );
         assert_eq!(cycles.len(), 1);
         assert!(cycles[0].iter().all(|edge| {
@@ -309,7 +361,7 @@ mod tests {
         ]);
         let selected = BTreeSet::from(["src/child.rs".to_owned(), "src/parent.rs".to_owned()]);
 
-        let cycles = cycles_within(&graph, &selected, &[ImportKind::Mod]);
+        let cycles = cycles_within(&graph, &selected, &[ImportKind::Mod], None);
 
         let parent_edge = cycles[0]
             .iter()
@@ -320,44 +372,68 @@ mod tests {
     }
 
     #[test]
+    fn facade_locations_leave_the_cycle_while_other_evidence_between_the_files_stays() {
+        let declaration = DependencyLocation::new(1, 1, ImportKind::Mod, "mod child");
+        let facade = DependencyLocation::new(2, 1, ImportKind::PubUse, "pub use child::Value");
+        let import = DependencyLocation::new(3, 1, ImportKind::Use, "use crate::child::helper");
+        let parent_to_child = Edge::new(
+            "src/parent.rs",
+            "src/child.rs",
+            false,
+            [ImportKind::Mod, ImportKind::PubUse],
+        )
+        .with_locations([declaration.clone(), facade.clone()]);
+        let child_to_parent =
+            Edge::new("src/child.rs", "src/parent.rs", false, [ImportKind::Use]).with_locations([
+                DependencyLocation::new(1, 1, ImportKind::Use, "use super::Error"),
+            ]);
+        let mut facades = ModuleFacades::default();
+        facades.insert(&parent_to_child, declaration);
+        facades.insert(&parent_to_child, facade);
+        let selected = BTreeSet::from(["src/child.rs".to_owned(), "src/parent.rs".to_owned()]);
+
+        let graph = Graph::from_edges([parent_to_child.clone(), child_to_parent.clone()]);
+        assert_eq!(cycles_within(&graph, &selected, &[], None).len(), 1);
+        assert!(cycles_within(&graph, &selected, &[], Some(&facades)).is_empty());
+
+        let with_import = Graph::from_edges([
+            parent_to_child,
+            Edge::new("src/parent.rs", "src/child.rs", false, [ImportKind::Use])
+                .with_locations([import.clone()]),
+            child_to_parent,
+        ]);
+        let cycles = cycles_within(&with_import, &selected, &[], Some(&facades));
+        let parent_edge = cycles[0]
+            .iter()
+            .flat_map(|edge| &edge.cumulated_edges)
+            .find(|raw| raw.source == "src/parent.rs")
+            .expect("the import keeps the parent edge in the cycle");
+        assert_eq!(parent_edge.locations, [import]);
+        assert_eq!(
+            parent_edge.import_kinds.iter().collect::<Vec<_>>(),
+            [ImportKind::Use]
+        );
+    }
+
+    #[test]
     fn dependency_kind_exclusions_are_consuming_sorted_and_branchable() {
         let base = project_files_in("fixture").should().have_no_cycles();
-        let without_macros = base.clone().excluding_dependency_kinds([
-            ImportKind::MacroReference,
+        let executable_cycles = base.clone().excluding_dependency_kinds([
+            ImportKind::PubUse,
             ImportKind::Mod,
             ImportKind::Mod,
         ]);
-        let with_modules = base
-            .clone()
-            .including_dependency_kinds([ImportKind::Mod, ImportKind::Use]);
-        let everything = with_modules
-            .clone()
-            .including_dependency_kinds([ImportKind::PubUse]);
+        let without_facades = base.clone().ignoring_module_facades();
 
+        assert!(base.excluded_dependency_kinds().is_empty());
+        assert!(!base.ignores_module_facades());
         assert_eq!(
-            base.excluded_dependency_kinds(),
+            executable_cycles.excluded_dependency_kinds(),
             &[ImportKind::PubUse, ImportKind::Mod]
         );
-        assert_eq!(
-            without_macros.excluded_dependency_kinds(),
-            &[
-                ImportKind::PubUse,
-                ImportKind::Mod,
-                ImportKind::MacroReference
-            ]
-        );
-        assert_eq!(
-            with_modules.excluded_dependency_kinds(),
-            &[ImportKind::PubUse]
-        );
-        assert!(everything.excluded_dependency_kinds().is_empty());
-        assert_eq!(
-            everything
-                .rule_description()
-                .map(|description| description.sentence().to_owned())
-                .as_deref(),
-            Some("files should have no cycles")
-        );
+        assert!(!executable_cycles.ignores_module_facades());
+        assert!(without_facades.ignores_module_facades());
+        assert!(without_facades.excluded_dependency_kinds().is_empty());
     }
 
     #[test]
@@ -377,5 +453,36 @@ mod tests {
 
         let expected = "files should have no cycles, ignoring `pub use` re-exports, `mod` declarations and macro paths";
         assert_eq!(sentence.as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn the_rule_names_ignored_module_facades_once() {
+        let sentence = |rule: super::CycleFreeFileCondition| {
+            rule.rule_description()
+                .map(|description| description.sentence().to_owned())
+                .unwrap_or_default()
+        };
+        let base = project_files_in("fixture").should().have_no_cycles();
+
+        assert_eq!(sentence(base.clone()), "files should have no cycles");
+        assert_eq!(
+            sentence(base.clone().ignoring_module_facades()),
+            "files should have no cycles, ignoring `pub use` re-exports from submodules and `mod` declarations"
+        );
+        assert_eq!(
+            sentence(
+                base.clone()
+                    .ignoring_module_facades()
+                    .excluding_dependency_kinds([ImportKind::MacroReference, ImportKind::Mod])
+            ),
+            "files should have no cycles, ignoring `pub use` re-exports from submodules, `mod` declarations and macro paths"
+        );
+        assert_eq!(
+            sentence(
+                base.excluding_dependency_kinds([ImportKind::PubUse])
+                    .ignoring_module_facades()
+            ),
+            "files should have no cycles, ignoring `pub use` re-exports and `mod` declarations"
+        );
     }
 }

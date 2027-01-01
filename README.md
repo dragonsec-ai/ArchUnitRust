@@ -819,10 +819,9 @@ outward-only facade, while each top-level internal module owns the imports used 
 implementation.
 
 Rust module ownership creates structural edges that other languages do not have: a parent declares
-`mod child` and often `pub use`s the child's API. A child that uses its parent's types is not an
-executable dependency cycle. Cycle rules therefore
-ignore `mod` declarations and `pub use` re-exports by default, and the `Rule:` line says so. Count
-them again when the policy is about module structure:
+`mod child` and often `pub use`s the child's API. A child importing a sibling through its private
+parent facade is not an executable dependency cycle. Cycle rules can make that distinction without
+discarding parallel evidence:
 
 ```rust,no_run
 use archunit::{ImportKind, assert_passes, project_files};
@@ -831,7 +830,7 @@ let rule = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
-    .including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
+    .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
 
 assert_passes!(rule);
 ```

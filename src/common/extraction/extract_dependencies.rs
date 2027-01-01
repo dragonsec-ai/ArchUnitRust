@@ -29,6 +29,9 @@ pub(crate) struct SourceDependencies {
     pub path_blockers: BlockingDiagnosticsBySource,
     /// The files that production targets compile only for tests, which are left out.
     pub test_files: BTreeSet<String>,
+    /// The references that make up the facade of their module: `mod` declarations, and
+    /// `pub use` re-exports of names from modules below the re-exporting one.
+    pub module_facades: BTreeSet<DependencyReference>,
 }
 
 pub(crate) fn extract_dependencies_from_sources(
@@ -43,6 +46,8 @@ pub(crate) fn extract_dependencies_from_sources(
     let mut diagnostics = raw.diagnostics;
     let mut references = Vec::new();
     let mut path_blockers = BlockingDiagnosticsBySource::new();
+    let mut facades = BTreeSet::new();
+    let mut other_references = BTreeSet::new();
 
     for reference in &raw.references {
         if reference.ignored {
@@ -126,16 +131,29 @@ pub(crate) fn extract_dependencies_from_sources(
             )
             .with_written(reference.written.clone())
         };
+        let mut record = |dependency: DependencyReference, modules: &BTreeSet<LogicalModule>| {
+            if dependency.target().is_some() {
+                if belongs_to_module_facade(reference, modules) {
+                    facades.insert(dependency.clone());
+                } else {
+                    other_references.insert(dependency.clone());
+                }
+            }
+            references.push(dependency);
+        };
         let mut named = dependency(target);
         if let Some(path) = common_path(&leads.external_paths) {
             named = named.with_external_path(path);
         }
-        references.push(named);
+        record(named, &leads.named);
         // A path through a re-export depends on the module it names and on the file that
         // defines the name.
-        for defining in leads.defining {
+        for (defining, modules) in leads.defining {
             if !project.excludes_source(&defining) {
-                references.push(dependency(Some(DependencyTarget::Internal(defining))));
+                record(
+                    dependency(Some(DependencyTarget::Internal(defining))),
+                    &modules,
+                );
             }
         }
     }
@@ -144,7 +162,32 @@ pub(crate) fn extract_dependencies_from_sources(
         dependencies: DependencyExtraction::new(references, diagnostics),
         path_blockers,
         test_files: raw.test_files,
+        module_facades: facades.difference(&other_references).cloned().collect(),
     }
+}
+
+/// Returns whether a reference belongs to the facade of its module when it leads to a file read
+/// as `modules`: a `mod` declaration does, and so does a `pub use` re-export, of any visibility, of
+/// a name from a module below the re-exporting one, such as `pub use order::Order;` after
+/// `mod order;`. A re-export from a sibling, a parent or another crate does not.
+fn belongs_to_module_facade(reference: &RawReference, modules: &BTreeSet<LogicalModule>) -> bool {
+    match reference.kind {
+        ImportKind::Mod => true,
+        ImportKind::PubUse => {
+            !modules.is_empty()
+                && modules
+                    .iter()
+                    .all(|module| is_below(module, &reference.module))
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `module` is nested, at any depth, in `ancestor` of the same crate.
+fn is_below(module: &LogicalModule, ancestor: &LogicalModule) -> bool {
+    same_crate(module, ancestor)
+        && module.segments.len() > ancestor.segments.len()
+        && module.segments.starts_with(&ancestor.segments)
 }
 
 pub(crate) type BlockingDiagnosticsBySource = BTreeMap<String, BTreeSet<ExtractionDiagnostic>>;
@@ -159,9 +202,13 @@ type Candidates = BTreeMap<DependencyTarget, Leads>;
 /// What else a reference leads to through one candidate target.
 #[derive(Default)]
 struct Leads {
+    /// The modules of the target that the path names. The root of a crate whose modules were not
+    /// read has none.
+    named: BTreeSet<LogicalModule>,
     /// The files that define the name the path goes on with, reached by following re-exports
-    /// from the module the path names, where they differ from its file.
-    defining: BTreeSet<String>,
+    /// from the module the path names, where they differ from its file, each with the modules
+    /// that define the name there.
+    defining: BTreeMap<String, BTreeSet<LogicalModule>>,
     /// Each path into the external crate that leads to the target.
     external_paths: BTreeSet<Vec<String>>,
 }
@@ -366,6 +413,7 @@ fn insert_internal(
     observe_unresolved_tail: &mut impl FnMut(&InternalResolution),
 ) {
     let named = resolution.source.clone();
+    let named_module = resolution.module.clone();
     let defining = follow_reexports(resolution, index, aliases);
     if defining.has_tail() {
         observe_unresolved_tail(&defining);
@@ -373,8 +421,13 @@ fn insert_internal(
     let leads = candidates
         .entry(DependencyTarget::Internal(named.clone()))
         .or_default();
+    leads.named.insert(named_module);
     if defining.source != named {
-        leads.defining.insert(defining.source);
+        leads
+            .defining
+            .entry(defining.source)
+            .or_default()
+            .insert(defining.module);
     }
 }
 

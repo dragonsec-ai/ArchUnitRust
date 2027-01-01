@@ -109,31 +109,40 @@ share, `std::os`.
 
 ## Cycles
 
-`have_no_cycles` checks cycles wholly inside the selected file set. Rust module ownership adds
-structural `Mod` and `PubUse` edges that are not executable coupling: a parent that declares
-`mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's error type
-is no cycle. Cycle rules ignore both kinds by default. Count them again, or exclude more kinds,
-when the policy needs it:
+`have_no_cycles` checks cycles wholly inside the selected file set. Every dependency counts,
+including the structural `Mod` and `PubUse` edges of Rust module ownership, so a parent that
+declares `mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's
+error type forms a cycle with it.
+
+`ignoring_module_facades()` leaves out the facades of modules: every `mod` declaration, and every
+`pub use` re-export of a name from a module below the re-exporting one, such as that
+`pub use order::Order;` or `pub use crate::infra::db::Database;` in the crate root. A re-export
+from a sibling, a parent or another crate still counts: `pub use crate::engine::Engine;` in
+`config.rs` still forms a cycle with an `engine.rs` that uses `crate::config::Config`. Re-exports
+with a restricted visibility, such as `pub(crate) use`, are `pub use` re-exports too. To leave out
+whole syntax kinds instead, exclude them:
 
 ```rust
 use archunit::{Checkable, ImportKind, project_files};
 
-let structure = project_files()
+let facades_ignored = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
-    .including_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
-let without_macros = project_files()
+    .ignoring_module_facades();
+let executable_only = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
-    .excluding_dependency_kinds([ImportKind::MacroReference]);
+    .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
 
-let _: [&dyn Checkable; 2] = [&structure, &without_macros];
+let _: [&dyn Checkable; 2] = [&facades_ignored, &executable_only];
 ```
 
-Filtering is evidence-aware. If a merged source-target edge also contains `Use`,
-`PathReference`, or another retained kind, the edge remains in the cycle graph with that evidence.
+The `Rule:` line names what a rule ignores: "files in path 'src/files**' should have no cycles,
+ignoring `pub use` re-exports from submodules and `mod` declarations". Filtering is evidence-aware.
+If a merged source-target edge also contains `Use`, `PathReference`, or another retained kind, the
+edge remains in the cycle graph with that evidence.
 
 A failing rule lists the shortest cycle through each file that is part of a cycle, with the
 reference behind every step, shortest cycles first. A few modules that `use super::*` and call each
