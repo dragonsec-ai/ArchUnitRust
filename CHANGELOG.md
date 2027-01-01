@@ -19,11 +19,14 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   from being checked. Paths to such a module lead to its first file. An inline module declared once
   per `cfg` has each of its bodies read. A file named by `#[path]` declares its modules as its
   siblings, as rustc reads it, and `mod r#match;` finds `match.rs`.
-- A file that no `mod` declaration reaches, such as one declared by a `macro_rules!` transcriber,
-  is read as the module its location names and reported with the new `unreached-file` diagnostic
-  (`ExtractionDiagnosticKind::UnreachedFile`), which says how the file was read or why it was not.
-  Diagnostics about such files never keep a rule from being checked. A file below a module that
-  does not parse stays unread, so paths through that module still report incomplete analysis.
+- In a crate that defines a `macro_rules!` macro whose transcriber declares a module, as serde's
+  `crate_root!` declares `pub mod de;`, a file that no `mod` declaration reaches is read as the
+  module its location names. In any other crate no declaration can lead to such a file, so rustc
+  never compiles it and it stays unread, as before. Each such file is reported with the new
+  `unreached-file` diagnostic (`ExtractionDiagnosticKind::UnreachedFile`), which says how the file
+  was read or why it was not. Diagnostics about such files never keep a rule from being checked. A
+  file below a module that does not parse stays unread, so paths through that module still report
+  incomplete analysis.
 
 ## [1.0.0] - 2026-12-26
 

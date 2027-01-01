@@ -787,11 +787,11 @@ brackets more than 24 levels deep, the input of macros that take text such as `s
 build scripts. Modules declared inside a macro call, such as `cfg_rt! { pub mod runtime; }` or the
 branches of `cfg_if!`, are read, and so is each file that `cfg` can pick for a module, including
 the files of `#[cfg_attr(..., path = "...")]`. When a module has one file per `cfg`, paths to the
-module lead to the first of them. A file that no `mod` declaration reaches, such as one declared
-by a `macro_rules!` macro, is read as the module its location names and reported with an
-`unreached-file` diagnostic. A path into another crate of the workspace leads to that crate's root
-file rather than to the module it names. A file that fails to parse produces a diagnostic and is
-skipped. See
+module lead to the first of them. In a crate whose `macro_rules!` macros declare modules, a file
+that no `mod` declaration reaches is read as the module its location names; elsewhere such a file
+is dead code and stays unread. Each such file is reported with an `unreached-file` diagnostic. A
+path into another crate of the workspace leads to that crate's root file rather than to the module
+it names. A file that fails to parse produces a diagnostic and is skipped. See
 [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
 
 ### Executable self-architecture

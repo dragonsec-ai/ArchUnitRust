@@ -45,12 +45,15 @@ module lead to the first file. A file named by `#[path]` declares its modules as
 rustc reads it. A declaration in a macro call whose file is missing is skipped, since the macro can
 drop it.
 
-A file that no `mod` declaration reaches, such as one declared by a `macro_rules!` transcriber, is
-read as the module its location names in the crate whose root directory is closest, preferring a
-library. Each such file gets an `unreached-file` diagnostic that says how it was read, or why it was
-not: no crate root owns its directory, its name is no module name, the module is already read from
-another file, a module around it does not parse, or the file itself does not parse. Diagnostics
-about these files never keep a rule from being checked.
+A file that no `mod` declaration reaches belongs to the crate whose root directory is closest,
+preferring a library. When that crate defines a `macro_rules!` macro whose transcriber declares a
+module, as serde's `crate_root!` declares `pub mod de;`, the file is read as the module its location
+names, since syntax cannot follow the declaration. In any other crate nothing can declare the file,
+so rustc never compiles it, and it is not read. Each such file gets an `unreached-file` diagnostic
+that says how it was read, or why it was not: no crate root owns its directory, no macro of its
+crate declares a module, its name is no module name, the module is already read from another file,
+a module around it does not parse, or the file itself does not parse. Diagnostics about these
+files never keep a rule from being checked.
 
 It also reads macro and attribute input, but only where it can read it reliably. A false dependency
 fails a correct project, so a construct that cannot be read reliably is skipped:

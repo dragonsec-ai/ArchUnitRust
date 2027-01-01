@@ -132,6 +132,19 @@ pub(crate) fn module_items_in_macro(item: &ItemMacro) -> Option<Vec<Item>> {
     declares_modules(&items).then_some(items)
 }
 
+/// Returns whether a module-level macro call defines a `macro_rules!` macro that declares a module
+/// file in one of its transcribers, as serde's `crate_root!` declares `pub mod de;`, also when
+/// the definition is in the input of another macro call. Syntax cannot follow such declarations,
+/// so only the location of the module's file says which module it is.
+pub(crate) fn defines_module_declaring_macro(item: &ItemMacro) -> bool {
+    if item.mac.path.is_ident("macro_rules") {
+        return declares_module_files(macro_rules_transcribers(item.mac.tokens.clone()));
+    }
+    macro_rules_bodies(&item.mac.tokens)
+        .into_iter()
+        .any(|body| declares_module_files(macro_rules_transcribers(body)))
+}
+
 /// Returns the one-based line and column at which an item's visibility or keyword starts.
 pub(crate) fn item_position(visibility: &Visibility, keyword: Span) -> (usize, usize) {
     match visibility {
@@ -401,23 +414,11 @@ impl ReferenceVisitor {
         self.call_site_crate = enclosing;
     }
 
-    /// Records the paths in each transcriber of a `macro_rules!` body, in which every rule is
-    /// `(matcher) => {transcriber}`. Matchers only describe the input, so they are skipped.
+    /// Records the paths in each transcriber of a `macro_rules!` body. Matchers only describe the
+    /// input, so they are skipped.
     fn record_macro_rules(&mut self, body: TokenStream) {
-        let rules = body.into_iter().collect::<Vec<_>>();
-        let mut index = 0;
-        while matches!(rules.get(index), Some(TokenTree::Group(_))) {
-            let Some(TokenTree::Group(transcriber)) = rules.get(index + 3) else {
-                break;
-            };
-            if !is_joint_punct(&rules, index + 1, '=') || !is_punct(&rules, index + 2, '>') {
-                break;
-            }
-            self.record_template(transcriber.stream());
-            index += 4;
-            if is_punct(&rules, index, ';') {
-                index += 1;
-            }
+        for transcriber in macro_rules_transcribers(body) {
+            self.record_template(transcriber);
         }
     }
 
@@ -639,6 +640,86 @@ fn mentions_mod(tokens: &TokenStream) -> bool {
             match tree {
                 TokenTree::Ident(ident) if ident == "mod" => return true,
                 TokenTree::Group(group) => pending.push(group.stream()),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Returns the transcribers of a `macro_rules!` body, in which every rule is
+/// `(matcher) => {transcriber}`.
+fn macro_rules_transcribers(body: TokenStream) -> Vec<TokenStream> {
+    let rules = body.into_iter().collect::<Vec<_>>();
+    let mut transcribers = Vec::new();
+    let mut index = 0;
+    while matches!(rules.get(index), Some(TokenTree::Group(_))) {
+        let Some(TokenTree::Group(transcriber)) = rules.get(index + 3) else {
+            break;
+        };
+        if !is_joint_punct(&rules, index + 1, '=') || !is_punct(&rules, index + 2, '>') {
+            break;
+        }
+        transcribers.push(transcriber.stream());
+        index += 4;
+        if is_punct(&rules, index, ';') {
+            index += 1;
+        }
+    }
+    transcribers
+}
+
+/// Returns the bodies of the `macro_rules!` definitions in `tokens`, also inside groups, found
+/// without recursion.
+fn macro_rules_bodies(tokens: &TokenStream) -> Vec<TokenStream> {
+    let mut bodies = Vec::new();
+    let mut pending = vec![tokens.clone()];
+    while let Some(stream) = pending.pop() {
+        let trees = stream.into_iter().collect::<Vec<_>>();
+        for (index, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Group(group) => pending.push(group.stream()),
+                TokenTree::Ident(ident)
+                    if ident == "macro_rules" && is_punct(&trees, index + 1, '!') =>
+                {
+                    // The name is an identifier or a metavariable such as `$name`.
+                    let body = if is_punct(&trees, index + 2, '$') {
+                        index + 4
+                    } else {
+                        index + 3
+                    };
+                    if let Some(TokenTree::Group(group)) = trees.get(body) {
+                        bodies.push(group.stream());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    bodies
+}
+
+/// Returns whether one of these transcribers declares a module file, `mod name;` or
+/// `mod $name;`, also inside a group, found without recursion.
+fn declares_module_files(transcribers: Vec<TokenStream>) -> bool {
+    let mut pending = transcribers;
+    while let Some(stream) = pending.pop() {
+        let trees = stream.into_iter().collect::<Vec<_>>();
+        for (index, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Group(group) => pending.push(group.stream()),
+                TokenTree::Ident(ident) if ident == "mod" => {
+                    let name = if is_punct(&trees, index + 1, '$') {
+                        index + 2
+                    } else {
+                        index + 1
+                    };
+                    if matches!(trees.get(name), Some(TokenTree::Ident(_)))
+                        && is_punct(&trees, name + 1, ';')
+                    {
+                        return true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -960,7 +1041,10 @@ mod tests {
 
     use syn::Item;
 
-    use super::{MAX_INPUT_NESTING, module_items_in_macro, references_in_item};
+    use super::{
+        MAX_INPUT_NESTING, defines_module_declaring_macro, module_items_in_macro,
+        references_in_item,
+    };
     use crate::common::{
         ImportKind,
         extraction::dependency::ReferenceOrigin::{self, MacroInput, MacroTemplate, Source},
@@ -1527,5 +1611,35 @@ struct Settings;";
             Some(vec!["deep".to_owned()])
         );
         assert_eq!(declared_modules(&nested_calls(MAX_INPUT_NESTING + 1)), None);
+    }
+
+    #[test]
+    fn recognizes_macro_rules_templates_that_declare_module_files() {
+        let defines = |source: &str| {
+            let Item::Macro(item) =
+                syn::parse_str::<Item>(source).expect("fixture item should parse")
+            else {
+                panic!("fixture should be a macro item");
+            };
+            defines_module_declaring_macro(&item)
+        };
+
+        for source in [
+            "macro_rules! crate_root { () => { mod lib { pub use core::*; } pub mod de; }; }",
+            "macro_rules! declare { ($name:ident) => { mod $name; }; }",
+            "macro_rules! twice { () => {}; ($x:expr) => { #[cfg(unix)] { mod unix; } }; }",
+            "cfg_if! { if #[cfg(unix)] { macro_rules! declare { () => { mod unix; } } } }",
+        ] {
+            assert!(defines(source), "{source} should declare a module file");
+        }
+        for source in [
+            "macro_rules! cfg_net { ($($item:item)*) => { $( #[cfg(feature = \"net\")] $item )* }; }",
+            "macro_rules! inline { () => { mod tests {} }; }",
+            "macro_rules! matcher { (mod $name:ident;) => {}; }",
+            "cfg_rt! { pub mod runtime; }",
+            "stringify! { mod text; }",
+        ] {
+            assert!(!defines(source), "{source} should declare no module file");
+        }
     }
 }
