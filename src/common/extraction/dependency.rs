@@ -25,7 +25,7 @@ pub enum ExtractionDiagnosticKind {
     /// A path's first segment matched neither an internal module nor Cargo's external prelude.
     UnknownReference,
     /// No `mod` declaration reached a source file, so it was read as the module its location
-    /// names, or not read when no module can be named. The detail says which.
+    /// names, or not read; the detail says why.
     UnreachedFile,
 }
 
