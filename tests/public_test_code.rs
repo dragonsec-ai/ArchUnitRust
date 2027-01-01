@@ -61,11 +61,12 @@ const PRODUCTION_FILES: [&str; 5] = [
     "src/service.rs",
 ];
 
-const TEST_ONLY_FILES: [&str; 4] = [
+const TEST_ONLY_FILES: [&str; 5] = [
     "src/fixtures.rs",
     "src/service/branch_tests.rs",
     "src/service/more_tests.rs",
     "src/service/more_tests/nested.rs",
+    "src/service/unix_tests.rs",
 ];
 
 #[test]
@@ -77,6 +78,7 @@ fn code_that_compiles_only_for_tests_is_read_by_default() {
         ("src/service/branch_tests.rs".to_owned(), 1),
         ("src/service/more_tests.rs".to_owned(), 1),
         ("src/service/more_tests/nested.rs".to_owned(), 2),
+        ("src/service/unix_tests.rs".to_owned(), 1),
     ];
 
     for options in [
@@ -98,8 +100,9 @@ fn code_that_compiles_only_for_tests_is_read_by_default() {
 #[test]
 fn excluding_test_code_leaves_out_what_compiles_only_for_tests() {
     // `#[cfg(test)]` items, `#[test]` functions, `#[cfg(test)] mod tests` with the files below a
-    // test module, a file that starts with `#![cfg(test)]`, and the module of a `cfg_if!` branch
-    // under `#[cfg(test)]`.
+    // test module, a file that starts with `#![cfg(test)]`, the module of a `cfg_if!` branch
+    // under `#[cfg(test)]`, and the module of a `cfg_if!` call under `#[cfg(test)]`, which this
+    // crate would otherwise read by its location.
     for options in [
         CheckOptions::new().with_test_code_excluded(true),
         CheckOptions::new()

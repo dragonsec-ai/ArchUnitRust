@@ -36,3 +36,10 @@ cfg_if! {
         mod branch_tests;
     }
 }
+
+#[cfg(test)]
+cfg_if! {
+    if #[cfg(unix)] {
+        mod unix_tests;
+    }
+}

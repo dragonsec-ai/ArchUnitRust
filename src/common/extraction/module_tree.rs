@@ -637,9 +637,7 @@ impl ModuleExtractor<'_> {
         let test_code = self.test_code(module);
         for item in items {
             if test_code == TestCode::Skip && is_test_only(item_attributes(item)) {
-                if let Item::Mod(item_mod) = item {
-                    self.skip_test_module(item_mod, source_path, module, module_directory, context);
-                }
+                self.skip_test_item(item, source_path, module, module_directory, context);
                 continue;
             }
             match item {
@@ -692,6 +690,36 @@ impl ModuleExtractor<'_> {
                     self.push_references(references, source, module, true);
                 }
             }
+        }
+    }
+
+    /// Leaves out an item that compiles only for tests with the modules it declares, also those
+    /// that a macro call declares, as `#[cfg(test)] cfg_if! { if #[cfg(unix)] { mod unix_tests; } }`
+    /// does.
+    fn skip_test_item(
+        &mut self,
+        item: &Item,
+        source_path: &Path,
+        module: &LogicalModule,
+        module_directory: &Path,
+        context: ItemContext,
+    ) {
+        match item {
+            Item::Mod(item_mod) => {
+                self.skip_test_module(item_mod, source_path, module, module_directory, context);
+            }
+            Item::Macro(item_macro) => {
+                for macro_item in module_items_in_macro(item_macro).unwrap_or_default() {
+                    self.skip_test_item(
+                        &macro_item,
+                        source_path,
+                        module,
+                        module_directory,
+                        context,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
