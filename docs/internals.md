@@ -38,12 +38,13 @@ Modules declared inside a macro call are part of the module tree. When the input
 module-level macro call declares a module, as tokio's `cfg_rt! { pub mod runtime; }` does, the
 input is read as items of the calling module: the whole input when it parses as the contents of a
 file, inner attributes included, or else every brace-delimited group, which covers each branch of
-`cfg_if!`. Since `cfg` is not evaluated, every file that `cfg` can pick for a module is read: a
-second declaration under another `#[cfg]` or in a macro call, and each file named by
-`#[cfg_attr(..., path = "...")]`. Such an alternative file is read in its module, while paths to the
-module lead to the first file. A file named by `#[path]` declares its modules as its siblings, as
-rustc reads it. A declaration in a macro call whose file is missing is skipped, since the macro can
-drop it.
+`cfg_if!`. The items of a branch keep the branch's `cfg`, as `mod tests;` keeps `#[cfg(test)]` in
+`cfg_if! { if #[cfg(test)] { mod tests; } }`. Since `cfg` is not evaluated, every file that `cfg`
+can pick for a module is read: a second declaration under another `#[cfg]` or in a macro call, and
+each file named by `#[cfg_attr(..., path = "...")]`. Such an alternative file is read in its
+module, while paths to the module lead to the first file. A file named by `#[path]` declares its
+modules as its siblings, as rustc reads it. A declaration in a macro call whose file is missing is
+skipped, since the macro can drop it.
 
 A file that no `mod` declaration reaches belongs to the crate whose root directory is closest,
 preferring a library. When that crate defines a `macro_rules!` macro whose transcriber declares a

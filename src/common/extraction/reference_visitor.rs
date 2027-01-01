@@ -608,6 +608,10 @@ pub(crate) fn nests_too_deeply(tokens: &TokenStream) -> bool {
 
 /// Returns the items in the input of a module-level macro call: the whole input when it parses as
 /// the contents of a file, or else the items of each brace-delimited group that does.
+///
+/// The `#[cfg(..)]` written before a group, as in `cfg_if! { if #[cfg(test)] { mod tests; } }`,
+/// is added to each item of the group, so the items carry the `cfg` under which they compile. An
+/// `else` group carries none: it compiles when no earlier `cfg` holds.
 fn items_in_macro_input(mac: &Macro) -> Option<Vec<Item>> {
     if mac.path.is_ident("macro_rules")
         || !takes_code(&mac.path)
@@ -620,16 +624,61 @@ fn items_in_macro_input(mac: &Macro) -> Option<Vec<Item>> {
         return Some(file.items);
     }
     let mut items = None::<Vec<Item>>;
-    for tree in mac.tokens.clone() {
-        if let TokenTree::Group(group) = tree {
-            if group.delimiter() == Delimiter::Brace {
-                if let Ok(file) = syn::parse2::<File>(group.stream()) {
-                    items.get_or_insert_with(Vec::new).extend(file.items);
+    let trees = mac.tokens.clone().into_iter().collect::<Vec<_>>();
+    let mut branch_cfg = Vec::new();
+    for (index, tree) in trees.iter().enumerate() {
+        let TokenTree::Group(group) = tree else {
+            continue;
+        };
+        match group.delimiter() {
+            Delimiter::Bracket if is_punct(&trees, index.wrapping_sub(1), '#') => {
+                let attribute = trees[index - 1..=index].iter().cloned().collect();
+                if let Ok(attributes) = Attribute::parse_outer.parse2(attribute) {
+                    branch_cfg.extend(
+                        attributes
+                            .into_iter()
+                            .filter(|attribute| attribute.path().is_ident("cfg")),
+                    );
                 }
             }
+            Delimiter::Brace => {
+                if let Ok(file) = syn::parse2::<File>(group.stream()) {
+                    let mut branch = file.items;
+                    for item in &mut branch {
+                        if let Some(attributes) = item_attributes_mut(item) {
+                            attributes.splice(0..0, branch_cfg.iter().cloned());
+                        }
+                    }
+                    items.get_or_insert_with(Vec::new).extend(branch);
+                }
+                branch_cfg.clear();
+            }
+            _ => {}
         }
     }
     items
+}
+
+/// Returns the outer attributes of an item, for the items that have attributes.
+fn item_attributes_mut(item: &mut Item) -> Option<&mut Vec<Attribute>> {
+    match item {
+        Item::Const(item) => Some(&mut item.attrs),
+        Item::Enum(item) => Some(&mut item.attrs),
+        Item::ExternCrate(item) => Some(&mut item.attrs),
+        Item::Fn(item) => Some(&mut item.attrs),
+        Item::ForeignMod(item) => Some(&mut item.attrs),
+        Item::Impl(item) => Some(&mut item.attrs),
+        Item::Macro(item) => Some(&mut item.attrs),
+        Item::Mod(item) => Some(&mut item.attrs),
+        Item::Static(item) => Some(&mut item.attrs),
+        Item::Struct(item) => Some(&mut item.attrs),
+        Item::Trait(item) => Some(&mut item.attrs),
+        Item::TraitAlias(item) => Some(&mut item.attrs),
+        Item::Type(item) => Some(&mut item.attrs),
+        Item::Union(item) => Some(&mut item.attrs),
+        Item::Use(item) => Some(&mut item.attrs),
+        _ => None,
+    }
 }
 
 /// Returns whether the keyword `mod` occurs in `tokens`, measured without recursion.
@@ -1572,6 +1621,50 @@ struct Settings;";
         assert_eq!(
             declared_modules("switch! { crate::cfg::web => { mod web; } _ => { mod fallback; } }"),
             Some(vec!["web".to_owned(), "fallback".to_owned()])
+        );
+    }
+
+    #[test]
+    fn keeps_the_cfg_of_each_cfg_if_branch_on_the_items_it_declares() {
+        let Item::Macro(item) = syn::parse_str::<Item>(
+            "cfg_if::cfg_if! {
+                if #[cfg(test)] { mod tests; use crate::fixtures::Sample; }
+                else if #[cfg(all(unix, not(loom)))] { mod unix; }
+                else { mod other; }
+            }",
+        )
+        .expect("fixture item should parse") else {
+            panic!("fixture should be a macro call");
+        };
+        let items = module_items_in_macro(&item).expect("the input declares modules");
+        let cfgs = items
+            .iter()
+            .map(|item| {
+                let attributes = match item {
+                    Item::Mod(item) => &item.attrs,
+                    Item::Use(item) => &item.attrs,
+                    _ => panic!("fixture declares only modules and imports"),
+                };
+                attributes
+                    .iter()
+                    .map(|attribute| match &attribute.meta {
+                        syn::Meta::List(list) if list.path.is_ident("cfg") => {
+                            list.tokens.to_string()
+                        }
+                        _ => panic!("only cfg attributes are added"),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            cfgs,
+            [
+                vec!["test".to_owned()],
+                vec!["test".to_owned()],
+                vec!["all (unix , not (loom))".to_owned()],
+                Vec::new(),
+            ]
         );
     }
 
