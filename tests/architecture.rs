@@ -1,5 +1,6 @@
 use archunit::{
-    Checkable, ImportKind, assert_passes, pattern, project_files_in, project_layers_in,
+    CheckOptions, Checkable, ImportKind, assert_passes, pattern, project_files_in,
+    project_layers_in,
 };
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -82,7 +83,8 @@ fn every_architectural_unit_is_free_of_executable_dependency_cycles() {
     ] {
         // The stages of a fluent API name each other by design: a builder creates the next stage,
         // which keeps the builder. Their files are left out here, and the next test keeps them
-        // out of any cycle with the rest of their domain.
+        // out of any cycle with the rest of their domain. Unit tests are no executable code, so
+        // the check leaves them out.
         let rule = project_files_in(PROJECT_ROOT)
             .in_path(pattern(scope).except(FLUENT_API))
             .should()
@@ -90,7 +92,7 @@ fn every_architectural_unit_is_free_of_executable_dependency_cycles() {
             .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
 
         let _: &dyn Checkable = &rule;
-        assert_passes!(rule);
+        assert_passes!(rule, CheckOptions::new().with_test_code_excluded(true));
     }
 }
 

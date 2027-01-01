@@ -94,15 +94,16 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   the paths and patterns. `gather_external_module_dependency_violations` matches its filters
   against every module on a path, from the crate name on, so a filter built for crate names, such
   as `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`.
-- Code that production targets compile only for tests is left out by default: items under
-  `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
-  and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`
-  or `#[tokio::test]`. Before, a unit test that imported the database made
-  `service should not depend on infra` fail although the service never did. A test-only file is no
-  node of the graph. `CheckOptions::with_test_sources(true)` brings test code back with the test
-  targets, and `SourceOptions::with_test_code(true)` does so for the graph API. Code under
-  `#[cfg(any(test, feature = ".."))]` compiles without `test` and stays. Count and LCOM metrics still
-  read whole files.
+- `CheckOptions::with_test_code_excluded(true)` leaves out the code that production targets
+  compile only for tests, so a unit test that imports the database no longer fails
+  `service should not depend on infra`: items under `#[cfg(test)]` or another `cfg` that holds only
+  with `test`, the file of `#[cfg(test)] mod tests;` and every file below it, a file that starts
+  with `#![cfg(test)]`, and functions marked `#[test]` or `#[tokio::test]`. Code under
+  `#[cfg(any(test, feature = ".."))]` compiles without `test` and stays. With the option, a
+  test-only file is no node of the graph, and distance metrics leave it out; count and LCOM metrics
+  still read whole files. `SourceOptions::with_test_code_excluded(true)` does the same for the
+  graph API. Test code is still read by default, and the option is independent of
+  `with_test_sources`, which adds test, example, and benchmark targets.
 - `have_no_cycles().ignoring_module_facades()` leaves out the facades of modules: `mod`
   declarations and `pub use` re-exports of names from submodules, of any visibility. A parent that
   declares `mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's

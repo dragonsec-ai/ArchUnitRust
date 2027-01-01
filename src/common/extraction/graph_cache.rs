@@ -66,9 +66,10 @@ pub fn extract_graph(
 ///
 /// [`CheckOptions::uses_fresh_graph`] bypasses the shared cache for this check.
 /// [`CheckOptions::clears_cache`] empties it for the entire process before extraction.
-/// Test, example, and benchmark targets, and the code that production targets compile only for
-/// tests, are read when [`CheckOptions::includes_test_sources`] is set. The supplied project retains its discovered metadata
-/// and source exclusions. Rediscover it to observe changes to those inputs.
+/// Test, example, and benchmark target selection is mapped from
+/// [`CheckOptions::includes_test_sources`], and the code that production targets compile only for
+/// tests is left out when [`CheckOptions::excludes_test_code`] is set. The supplied project retains
+/// its discovered metadata and source exclusions. Rediscover it to observe changes to those inputs.
 pub fn extract_graph_with_options(
     project: &CargoProject,
     options: &CheckOptions,

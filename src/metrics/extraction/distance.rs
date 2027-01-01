@@ -112,8 +112,11 @@ pub fn extract_distance_infos(
 ) -> Result<Vec<DistanceInfo>, ArchUnitError> {
     let metrics = extract_project_metrics(project, options.source_options())?;
     let graph = extract_graph_with_options(project, options)?.into_graph();
-    // A file that production targets compile only for tests is no component of the graph, so it
-    // is no component here either.
+    if !options.excludes_test_code() {
+        return Ok(build_distance_infos(&metrics, &graph));
+    }
+    // A file that production targets compile only for tests is no component of the graph once
+    // test code is left out, so it is no component here either.
     let components = graph
         .edges()
         .iter()

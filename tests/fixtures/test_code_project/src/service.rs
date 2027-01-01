@@ -30,3 +30,9 @@ mod tests {
 
 #[cfg(all(test, not(miri)))]
 mod more_tests;
+
+cfg_if! {
+    if #[cfg(test)] {
+        mod branch_tests;
+    }
+}

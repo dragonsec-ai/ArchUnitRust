@@ -6,7 +6,8 @@
 use std::path::PathBuf;
 
 use archunit::{
-    Checkable, ViolationFactory, assert_passes, pattern, project_files_in, project_slices_in,
+    CheckOptions, Checkable, ViolationFactory, assert_passes, pattern, project_files_in,
+    project_slices_in,
 };
 
 fn workspace() -> PathBuf {
@@ -69,15 +70,24 @@ fn api_must_not_reach_infra_however_the_path_is_written() {
 }
 
 #[test]
-fn an_import_in_test_code_is_no_production_dependency() {
-    // Case 6: `service/v6_tested_service.rs` imports infra only in `#[cfg(test)] mod tests`.
-    assert_passes!(
-        project_files_in(workspace())
-            .in_path("app/src/service/**")
-            .should_not()
-            .depend_on_files()
-            .in_path("app/src/infra/**")
+fn an_import_in_test_code_is_no_production_dependency_once_test_code_is_excluded() {
+    // Case 6: `service/v6_tested_service.rs` imports infra only in `#[cfg(test)] mod tests`. Test
+    // code is read by default, as in 1.0, so the rule sees the import until the check leaves test
+    // code out.
+    let rule = project_files_in(workspace())
+        .in_path("app/src/service/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("app/src/infra/**");
+
+    assert_eq!(
+        rendered(&rule),
+        [
+            "File 'app/src/service/v6_tested_service.rs' depends on forbidden file 'app/src/infra/db.rs'.",
+            "  app/src/service/v6_tested_service.rs:11:5 -> app/src/infra/db.rs   use crate::infra::db::connect",
+        ]
     );
+    assert_passes!(rule, CheckOptions::new().with_test_code_excluded(true));
 }
 
 #[test]

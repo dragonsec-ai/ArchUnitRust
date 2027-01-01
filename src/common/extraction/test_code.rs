@@ -5,10 +5,11 @@ use syn::{Attribute, ImplItem, Item, Meta, Token, TraitItem, punctuated::Punctua
 /// Whether the code that a production target compiles only for tests is read or left out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum TestCode {
-    /// The code is read like any other code, as in test, example and benchmark targets.
+    /// The code is read like any other code, as it is by default and always in test, example and
+    /// benchmark targets.
     #[default]
     Read,
-    /// The code is left out, as it is from production targets by default.
+    /// The code is left out, as it is from production targets when a check excludes test code.
     Skip,
 }
 

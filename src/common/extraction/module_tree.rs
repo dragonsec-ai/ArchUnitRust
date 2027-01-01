@@ -58,7 +58,7 @@ pub(crate) fn extract_raw_dependencies(
         reached: BTreeSet::new(),
         unreached_depth: 0,
         crate_roots: Vec::new(),
-        include_test_code: options.includes_test_code(),
+        include_test_code: !options.excludes_test_code(),
         test_modules: BTreeSet::new(),
         test_files: BTreeSet::new(),
         walked_files: BTreeSet::new(),

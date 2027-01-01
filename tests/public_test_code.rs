@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use archunit::{
     CheckOptions, Checkable, ExtractionDiagnosticKind, ProjectLocator, SourceOptions,
-    assert_passes, extract_distance_infos, extract_graph, locate_project_from, project_files_in,
-    project_to_nodes,
+    extract_distance_infos, extract_graph, locate_project_from, project_files_in, project_to_nodes,
 };
 
 fn fixture() -> PathBuf {
@@ -37,27 +36,9 @@ fn violating_references(violations: &[archunit::Violation]) -> Vec<(String, usiz
     references
 }
 
-#[test]
-fn code_that_compiles_only_for_tests_is_left_out_by_default() {
-    assert_passes!(service_must_not_use_infra());
-
+fn graph_files(options: SourceOptions) -> Vec<String> {
     let project = locate_project_from(&ProjectLocator::from_path(fixture())).expect("metadata");
-    let extraction = extract_graph(&project, SourceOptions::default()).expect("graph");
-    let files = project_to_nodes(extraction.graph())
-        .into_iter()
-        .map(|node| node.label)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        files,
-        [
-            "src/api.rs",
-            "src/domain.rs",
-            "src/infra.rs",
-            "src/lib.rs",
-            "src/service.rs"
-        ]
-    );
-    // The files of test modules are neither read by their location nor reported.
+    let extraction = extract_graph(&project, options).expect("graph");
     assert!(
         extraction
             .diagnostics()
@@ -66,51 +47,97 @@ fn code_that_compiles_only_for_tests_is_left_out_by_default() {
         "{:?}",
         extraction.diagnostics()
     );
+    project_to_nodes(extraction.graph())
+        .into_iter()
+        .map(|node| node.label)
+        .collect()
+}
+
+const PRODUCTION_FILES: [&str; 5] = [
+    "src/api.rs",
+    "src/domain.rs",
+    "src/infra.rs",
+    "src/lib.rs",
+    "src/service.rs",
+];
+
+const TEST_ONLY_FILES: [&str; 4] = [
+    "src/fixtures.rs",
+    "src/service/branch_tests.rs",
+    "src/service/more_tests.rs",
+    "src/service/more_tests/nested.rs",
+];
+
+#[test]
+fn code_that_compiles_only_for_tests_is_read_by_default() {
+    let test_code_references = [
+        ("src/service.rs".to_owned(), 12),
+        ("src/service.rs".to_owned(), 18),
+        ("src/service.rs".to_owned(), 23),
+        ("src/service/branch_tests.rs".to_owned(), 1),
+        ("src/service/more_tests.rs".to_owned(), 1),
+        ("src/service/more_tests/nested.rs".to_owned(), 2),
+    ];
+
+    for options in [
+        CheckOptions::default(),
+        CheckOptions::new().with_test_sources(true),
+    ] {
+        let violations = service_must_not_use_infra()
+            .check_with(&options)
+            .expect("the fixture should be analyzable");
+        assert_eq!(violating_references(&violations), test_code_references);
+    }
+
+    let mut every_file = PRODUCTION_FILES.to_vec();
+    every_file.extend(TEST_ONLY_FILES);
+    every_file.sort_unstable();
+    assert_eq!(graph_files(SourceOptions::default()), every_file);
 }
 
 #[test]
-fn test_sources_bring_the_test_code_back() {
-    let options = CheckOptions::new().with_test_sources(true);
+fn excluding_test_code_leaves_out_what_compiles_only_for_tests() {
+    // `#[cfg(test)]` items, `#[test]` functions, `#[cfg(test)] mod tests` with the files below a
+    // test module, a file that starts with `#![cfg(test)]`, and the module of a `cfg_if!` branch
+    // under `#[cfg(test)]`.
+    for options in [
+        CheckOptions::new().with_test_code_excluded(true),
+        CheckOptions::new()
+            .with_test_code_excluded(true)
+            .with_test_sources(true),
+    ] {
+        let violations = service_must_not_use_infra()
+            .check_with(&options)
+            .expect("the fixture should be analyzable");
+        assert_eq!(violating_references(&violations), []);
+    }
 
-    let violations = service_must_not_use_infra()
-        .check_with(&options)
-        .expect("the fixture should be analyzable");
-
+    // The files of test modules are neither nodes, nor read by their location, nor reported.
     assert_eq!(
-        violating_references(&violations),
-        [
-            ("src/service.rs".to_owned(), 12),
-            ("src/service.rs".to_owned(), 18),
-            ("src/service.rs".to_owned(), 23),
-            ("src/service/more_tests.rs".to_owned(), 1),
-            ("src/service/more_tests/nested.rs".to_owned(), 2),
-        ]
-    );
-
-    let project = locate_project_from(&ProjectLocator::from_path(fixture())).expect("metadata");
-    let extraction =
-        extract_graph(&project, SourceOptions::new().with_test_code(true)).expect("graph");
-    assert!(
-        project_to_nodes(extraction.graph())
-            .iter()
-            .any(|node| node.label == "src/fixtures.rs")
+        graph_files(SourceOptions::new().with_test_code_excluded(true)),
+        PRODUCTION_FILES
     );
 }
 
 #[test]
 fn code_that_also_compiles_without_tests_stays_production_code() {
-    let violations = project_files_in(fixture())
-        .in_file("src/api.rs")
-        .should_not()
-        .depend_on_files()
-        .in_path("src/infra.rs")
-        .check()
-        .expect("the fixture should be analyzable");
+    for options in [
+        CheckOptions::default(),
+        CheckOptions::new().with_test_code_excluded(true),
+    ] {
+        let violations = project_files_in(fixture())
+            .in_file("src/api.rs")
+            .should_not()
+            .depend_on_files()
+            .in_path("src/infra.rs")
+            .check_with(&options)
+            .expect("the fixture should be analyzable");
 
-    assert_eq!(
-        violating_references(&violations),
-        [("src/api.rs".to_owned(), 4)]
-    );
+        assert_eq!(
+            violating_references(&violations),
+            [("src/api.rs".to_owned(), 4)]
+        );
+    }
 }
 
 #[test]
@@ -124,29 +151,16 @@ fn distance_metrics_leave_out_test_only_files_with_the_graph() {
             .collect::<Vec<_>>()
     };
 
-    let production = components(&CheckOptions::default());
-    let everything = components(&CheckOptions::new().with_test_sources(true));
+    let everything = components(&CheckOptions::default());
+    let production = components(&CheckOptions::new().with_test_code_excluded(true));
 
-    // Without the test code, a test-only file would have no dependencies left and would land in
-    // the zone of pain.
-    assert_eq!(
-        production,
-        [
-            "src/api.rs",
-            "src/domain.rs",
-            "src/infra.rs",
-            "src/lib.rs",
-            "src/service.rs"
-        ]
-    );
-    for test_file in [
-        "src/fixtures.rs",
-        "src/service/more_tests.rs",
-        "src/service/more_tests/nested.rs",
-    ] {
+    for test_file in TEST_ONLY_FILES {
         assert!(
             everything.iter().any(|file| file == test_file),
             "{test_file}"
         );
     }
+    // Without the test code, a test-only file would have no dependencies left and would land in
+    // the zone of pain.
+    assert_eq!(production, PRODUCTION_FILES);
 }

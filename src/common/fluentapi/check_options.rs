@@ -3,7 +3,7 @@ use crate::common::{LoggingOptions, SourceOptions};
 /// Options that control how one terminal architecture check runs.
 ///
 /// The default is deliberately defensive and quiet: empty selections fail, logging is disabled,
-/// an existing graph cache may be reused, and test code is excluded. Builders
+/// an existing graph cache may be reused, and test-only source targets are excluded. Builders
 /// consume and return the bag so a configured value can be cloned and branched without mutation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -13,6 +13,7 @@ pub struct CheckOptions {
     clear_cache: bool,
     fresh_graph: bool,
     include_test_sources: bool,
+    exclude_test_code: bool,
 }
 
 impl CheckOptions {
@@ -25,6 +26,7 @@ impl CheckOptions {
             clear_cache: false,
             fresh_graph: false,
             include_test_sources: false,
+            exclude_test_code: false,
         }
     }
 
@@ -82,22 +84,40 @@ impl CheckOptions {
         self
     }
 
-    /// Returns whether test code participates in analysis: Cargo test, example, and benchmark
-    /// targets, and the code that production targets compile only for tests.
+    /// Returns whether Cargo test, example, and benchmark targets participate in analysis.
     #[must_use]
     pub const fn includes_test_sources(&self) -> bool {
         self.include_test_sources
     }
 
-    /// Controls whether test code participates in analysis: Cargo test, example, and benchmark
-    /// targets, and the code that production targets compile only for tests, such as
-    /// `#[cfg(test)] mod tests` with its file and functions marked `#[test]`.
-    ///
-    /// Both are left out by default, so a rule about production code does not fail because a
-    /// test imports what the production code must not.
+    /// Controls whether Cargo test, example, and benchmark targets participate in analysis.
     #[must_use]
     pub const fn with_test_sources(mut self, include: bool) -> Self {
         self.include_test_sources = include;
+        self
+    }
+
+    /// Returns whether the code that production targets compile only for tests is left out.
+    #[must_use]
+    pub const fn excludes_test_code(&self) -> bool {
+        self.exclude_test_code
+    }
+
+    /// Controls whether the code that production targets compile only for tests is left out, so
+    /// that a rule about production code does not fail because a unit test imports what the
+    /// production code must not.
+    ///
+    /// This covers items under `#[cfg(test)]` or another `cfg` that holds only with `test`, such
+    /// as `#[cfg(all(test, unix))]`, the file of `#[cfg(test)] mod tests;` and every file below
+    /// it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]` or
+    /// `#[tokio::test]`. Code under `#[cfg(any(test, feature = "testing"))]` also compiles
+    /// without `test`, so it stays. Such code is read by default.
+    ///
+    /// This is independent of [`with_test_sources`](Self::with_test_sources): test, example, and
+    /// benchmark targets are read whole when they participate.
+    #[must_use]
+    pub const fn with_test_code_excluded(mut self, exclude: bool) -> Self {
+        self.exclude_test_code = exclude;
         self
     }
 
@@ -105,7 +125,7 @@ impl CheckOptions {
     pub(crate) const fn source_options(&self) -> SourceOptions {
         SourceOptions::new()
             .with_dev_targets(self.include_test_sources)
-            .with_test_code(self.include_test_sources)
+            .with_test_code_excluded(self.exclude_test_code)
     }
 }
 
@@ -129,6 +149,8 @@ mod tests {
         assert!(!options.clears_cache());
         assert!(!options.uses_fresh_graph());
         assert!(!options.includes_test_sources());
+        assert!(!options.excludes_test_code());
+        assert!(!options.source_options().excludes_test_code());
     }
 
     #[test]
@@ -138,13 +160,30 @@ mod tests {
             .with_logging(LoggingOptions::new())
             .with_clear_cache(true)
             .with_fresh_graph(true)
-            .with_test_sources(true);
+            .with_test_sources(true)
+            .with_test_code_excluded(true);
 
         assert!(options.allows_empty_tests());
         assert!(options.logging().is_some());
         assert!(options.clears_cache());
         assert!(options.uses_fresh_graph());
         assert!(options.includes_test_sources());
+        assert!(options.excludes_test_code());
+        assert!(options.source_options().includes_dev_targets());
+        assert!(options.source_options().excludes_test_code());
+    }
+
+    #[test]
+    fn test_sources_and_test_code_are_separate_switches() {
+        let sources = CheckOptions::new().with_test_sources(true).source_options();
+        let code = CheckOptions::new()
+            .with_test_code_excluded(true)
+            .source_options();
+
+        assert!(sources.includes_dev_targets());
+        assert!(!sources.excludes_test_code());
+        assert!(!code.includes_dev_targets());
+        assert!(code.excludes_test_code());
     }
 
     #[test]
