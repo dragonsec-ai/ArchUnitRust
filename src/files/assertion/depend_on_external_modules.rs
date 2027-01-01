@@ -13,7 +13,11 @@ use super::ExternalModuleDependencyViolation;
 /// Subject filters use AND semantics. Repeated external-module filters use OR semantics: matching
 /// any configured pattern places a reference in the allowlist or denylist. Each reference is
 /// judged by the path it names in its crate, such as `std::fs::read_to_string`, or by the crate
-/// name when it has none, so a pattern can name a crate (`std`) or a module below it (`std::fs`).
+/// name when it has none. A filter matches the reference when it matches that path or a module on
+/// it, from the crate name on, such as `std` or `std::fs`, and none of its exclusions matches the
+/// path or a module on it. So a filter can name a crate or a module below it, and a filter for
+/// crate names, such as `RegexFactory::default().path_matcher("std")`, still matches every
+/// reference into `std`, as an exclusion for a crate name still removes every reference into it.
 /// A violation keeps only the references that fail the rule.
 #[must_use]
 pub fn gather_external_module_dependency_violations(
@@ -84,16 +88,44 @@ fn failing_references(
     )
 }
 
-/// Returns the shortest part of a path into a crate that a filter matches, such as `std::fs` for
-/// `std::fs::read_to_string` and the pattern `std::fs`, or `None` when no filter matches the path.
+/// Returns the shortest part of a path into a crate, from the crate name on, that a filter
+/// selects, such as `std::fs` for `std::fs::read_to_string` and the pattern `std::fs`, or `None`
+/// when no filter selects the path.
 fn matched_module(path: &str, filters: &[Filter]) -> Option<String> {
-    if !filters.iter().any(|filter| filter.matches(path)) {
-        return None;
-    }
     let segments = path.split("::").collect::<Vec<_>>();
-    (1..=segments.len())
+    let modules = (1..=segments.len())
         .map(|length| segments[..length].join("::"))
-        .find(|module| filters.iter().any(|filter| filter.matches(module)))
+        .collect::<Vec<_>>();
+    modules
+        .iter()
+        .find(|module| {
+            filters
+                .iter()
+                .any(|filter| selects(filter, module, &modules))
+        })
+        .cloned()
+}
+
+/// Returns whether `filter` selects a path as a path into `module`, one of the `modules` on the
+/// path from the crate name to the whole path. An exclusion that matches one of the modules
+/// removes the path. A filter that selects what its pattern does not match selects a path when the
+/// pattern matches none of its modules, and names the crate.
+fn selects(filter: &Filter, module: &str, modules: &[String]) -> bool {
+    if filter
+        .exclusions()
+        .iter()
+        .any(|exclusion| modules.iter().any(|candidate| exclusion.matches(candidate)))
+    {
+        return false;
+    }
+    if filter.is_matching() {
+        filter.matches(module)
+    } else {
+        modules
+            .first()
+            .is_some_and(|crate_name| crate_name == module)
+            && modules.iter().all(|module| filter.matches(module))
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +282,88 @@ mod tests {
                 .map(|data| data.forbidden_modules.clone()),
             Some(vec!["std::collections".to_owned(), "std::fs".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_filter_for_crate_names_matches_every_path_into_the_crate() {
+        // Callers of 1.0 built filters for crate names, such as `path_matcher("std")`, which
+        // match the crate name exactly and none of the paths below it.
+        let factory = RegexFactory::default();
+        let crate_names = |pattern: &str| {
+            vec![
+                factory
+                    .path_matcher(pattern)
+                    .expect("fixture pattern should compile"),
+            ]
+        };
+
+        let denied = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &crate_names("std"),
+            true,
+        );
+        let allowed = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &crate_names("std"),
+            false,
+        );
+        let other_crate = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &crate_names("tokio"),
+            false,
+        );
+        let not_std = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &[factory
+                .path_matcher("std")
+                .expect("fixture pattern should compile")
+                .not_matching()],
+            true,
+        );
+
+        assert_eq!(reported_lines(&denied), [1, 4, 6]);
+        assert_eq!(
+            denied[0]
+                .as_external_module_dependency()
+                .map(|data| data.forbidden_modules.clone()),
+            Some(vec!["std".to_owned()])
+        );
+        assert!(allowed.is_empty());
+        assert_eq!(reported_lines(&other_crate), [1, 4, 6]);
+        assert!(not_std.is_empty());
+    }
+
+    #[test]
+    fn an_exclusion_for_a_crate_name_removes_every_path_into_the_crate() {
+        // `*` matches the crate name and every path below it, since paths have no `/`. In 1.0 the
+        // exclusion removed the crate `std`, so it still removes every reference into it.
+        let factory = RegexFactory::default();
+        let everything_but_std = factory
+            .path_matcher("*")
+            .expect("fixture pattern should compile")
+            .with_exclusions([factory
+                .path_matcher("std")
+                .expect("fixture pattern should compile")]);
+
+        let denied = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            std::slice::from_ref(&everything_but_std),
+            true,
+        );
+        let allowed = gather_external_module_dependency_violations(
+            &[std_dependency()],
+            &[],
+            &[everything_but_std],
+            false,
+        );
+
+        assert!(denied.is_empty());
+        assert_eq!(reported_lines(&allowed), [1, 4, 6]);
     }
 
     #[test]

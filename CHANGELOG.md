@@ -95,7 +95,9 @@ Versioning; the `0.0.x` line deliberately signals that the public API is still e
   (`depends on forbidden external module 'std::fs'`). A leading or trailing `::` in a pattern is
   dropped. `DependencyLocation::external_path`, `DependencyReference::external_path`,
   `ExternalModuleDependencyViolation::forbidden_modules` and `PatternTarget::ModulePath` expose
-  the paths and patterns.
+  the paths and patterns. `gather_external_module_dependency_violations` matches its filters
+  against every module on a path, from the crate name on, so a filter built for crate names, such
+  as `RegexFactory::default().path_matcher("std")`, still matches every reference into `std`.
 - Code that production targets compile only for tests is left out by default: items under
   `#[cfg(test)]` or another `cfg` that holds only with `test`, the file of `#[cfg(test)] mod tests;`
   and every file below it, a file that starts with `#![cfg(test)]`, and functions marked `#[test]`
