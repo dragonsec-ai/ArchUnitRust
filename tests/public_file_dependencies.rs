@@ -226,7 +226,33 @@ fn braces_in_a_glob_are_a_user_error_before_project_location() {
 
     assert!(error.as_user().is_some());
     assert!(error.to_string().contains("src/{db,cache}/**"));
-    assert!(error.to_string().contains("each alternative"));
+    // Target selectors of one kind are alternatives, subject selectors must all match, so the
+    // advice names both ways.
+    assert!(
+        error
+            .to_string()
+            .contains("repeated dependency target selectors of one kind")
+    );
+    assert!(error.to_string().contains("one rule per alternative"));
+}
+
+#[test]
+fn braces_in_a_subject_glob_are_a_user_error_that_advises_one_rule_per_alternative() {
+    let error = project_files_in("definitely/missing/project")
+        .in_path("src/{api,web}/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/database/**")
+        .check()
+        .expect_err("braces should be rejected before project discovery");
+
+    assert!(error.as_user().is_some());
+    assert!(error.to_string().contains("src/{api,web}/**"));
+    assert!(
+        error
+            .to_string()
+            .contains("Chained subject selectors must all match")
+    );
 }
 
 #[test]

@@ -48,8 +48,11 @@ Backslashes in glob input are normalized as path separators, and `.` segments su
 unconstrained. A path selector that ends with `/` names a directory: `in_path("src/db/")` matches
 what `in_path("src/db/**")` matches. Neither matches `src/db.rs`, the module file next to the
 directory, which is where paths to `crate::db` lead when the crate has no `src/db/mod.rs`. Braces
-are no glob syntax, so `src/{db,cache}/**` is rejected with a message instead of matching nothing;
-write one selector for each alternative.
+are no glob syntax, so `src/{db,cache}/**` is rejected with a message instead of matching nothing.
+Repeated dependency target selectors of one kind are alternatives, so a target takes one selector
+per alternative: `.in_path("src/db/**").in_path("src/cache/**")`. Chained subject selectors must
+all match, so a subject with alternatives needs one rule per alternative or one glob that matches
+them all.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};

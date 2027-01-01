@@ -279,7 +279,10 @@ fn normalized_glob(source: &str) -> Result<String, PatternError> {
     if source.contains(['{', '}']) {
         return Err(PatternError::new(
             source,
-            "braces are not glob syntax here; write each alternative as its own pattern",
+            "braces are not glob syntax here. Where patterns are alternatives, as repeated \
+             dependency target selectors of one kind and the lines of .archignore are, write one \
+             pattern per alternative. Chained subject selectors must all match, so write one rule \
+             per alternative or one glob that matches them all",
         ));
     }
     let normalized = normalize_separators(source);
@@ -570,7 +573,8 @@ mod tests {
         assert_eq!(dotted.source(), "./src/./db/**");
         assert!(literal.matches("src/db.rs"));
         assert_eq!(braces.pattern(), "src/{db,cache}/**");
-        assert!(braces.message().contains("each alternative"));
+        assert!(braces.message().contains("one pattern per alternative"));
+        assert!(braces.message().contains("one rule per alternative"));
     }
 
     #[test]
