@@ -1,0 +1,10 @@
+[package]
+name = "archunit-test-code-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+testing = []
+
+[workspace]

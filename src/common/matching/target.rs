@@ -12,6 +12,9 @@ pub enum PatternTarget {
     PathWithoutFilename,
     /// A Rust type name with module or path qualification removed.
     TypeName,
+    /// A path into a crate, such as `std::fs::read_to_string`. A glob for it also matches every
+    /// path below the one it names, so `std::fs` matches `std::fs::read_to_string`.
+    ModulePath,
 }
 
 impl PatternTarget {
@@ -22,7 +25,7 @@ impl PatternTarget {
         }
 
         match self {
-            Self::Path => Some(identifier),
+            Self::Path | Self::ModulePath => Some(identifier),
             Self::Filename => identifier.rsplit('/').next().map(str::to_owned),
             Self::PathWithoutFilename => {
                 let folder = identifier
@@ -45,6 +48,7 @@ impl PatternTarget {
             Self::Path => "path",
             Self::PathWithoutFilename => "path without filename",
             Self::TypeName => "type name",
+            Self::ModulePath => "module path",
         }
     }
 }

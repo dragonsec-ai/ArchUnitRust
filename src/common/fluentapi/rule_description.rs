@@ -135,7 +135,7 @@ fn target_phrase(filter: &Filter) -> &'static str {
         PatternTarget::PathWithoutFilename => "in folder",
         PatternTarget::Path if filter.pattern().syntax() == PatternSyntax::Literal => "in file",
         PatternTarget::Path => "in path",
-        PatternTarget::TypeName => "matching",
+        PatternTarget::TypeName | PatternTarget::ModulePath => "matching",
     }
 }
 

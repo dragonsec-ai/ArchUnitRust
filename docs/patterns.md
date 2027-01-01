@@ -26,8 +26,12 @@ File selectors inspect one of four views:
 | `in_path("crates/api/**")` | complete normalized source path |
 | `in_file("src/order[legacy].rs")` | one exact normalized path; metacharacters are literal |
 
-`for_types_matching` inspects an unqualified Rust type name. External `matching` inspects a
-Cargo-visible crate name.
+`for_types_matching` inspects an unqualified Rust type name. External `matching` inspects the
+path that a reference names in an external crate, starting with the Cargo-visible crate name, such
+as `std::fs::read_to_string`. There a glob also matches every path below the one it names, so
+`std::fs` matches that path. A pattern without `::` names a crate, so it is matched against the
+crate name only: `*serde*` matches the paths into `serde_json`, but not `chrono::serde`, which
+`*::serde` matches.
 
 ## Globs
 
@@ -41,8 +45,18 @@ Plain string selectors are case-sensitive globs matched against the complete can
 | `[abc]`, `[a-z]` | one character from a class or range |
 | `[!0-9]` | one character outside the class |
 
-Backslashes in glob input are normalized as path separators. Because matching is anchored, use
-`**` deliberately when a prefix or suffix is unconstrained.
+Backslashes in glob input are normalized as path separators, and `.` segments such as a leading
+`./` are dropped. Because matching is anchored, use `**` deliberately when a prefix or suffix is
+unconstrained. A path selector that ends with `/` names a directory: `in_path("src/db/")` matches
+what `in_path("src/db/**")` matches. Neither matches `src/db.rs`, the module file next to the
+directory, which is where paths to `crate::db` lead when the crate has no `src/db/mod.rs`. Braces
+are no glob syntax, so `src/{db,cache}/**` is rejected with a message instead of matching nothing.
+Chained file selectors, for subjects and for dependency targets alike, must all match. Cover
+alternatives with one glob that matches them all, such as `src/database**` for both
+`src/database.rs` and `src/database/`, or write one rule per alternative for subjects and for
+denied targets. An allowlist cannot be split that way, because each rule would reject the other
+alternatives. Repeated external module patterns and the lines of `.archignore` are alternatives,
+so they take one pattern per alternative.
 
 ```rust
 use archunit::{Pattern, PatternSyntax};

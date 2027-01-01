@@ -55,13 +55,20 @@ let _: &dyn Checkable = &rule;
 ```
 
 A positive dependency rule is an allowlist: every outgoing internal dependency from each selected
-source must match at least one target selector. Dependencies within the selected source set are not
-implicitly exempt; list every permitted area deliberately.
+source must match the target selectors. Chained target selectors use AND semantics, also when a
+selector repeats, so `in_folder("src/shared").with_name("types.rs")` allows only
+`src/shared/types.rs`, and two `in_path` calls allow only the files that match both. Dependencies
+within the selected source set are not implicitly exempt, so the target selectors must match them
+too.
 
 ## External crates
 
-External rules inspect crate names as Rust code sees them. Repeated `matching` calls are OR
-alternatives:
+External rules judge each reference into another crate by the path it names there, starting with
+the crate's name as Rust code sees it. A pattern matches the path it names and every path below
+it: `std` covers everything in `std`, and `std::fs` covers `std::fs::read_to_string`, also where
+the code writes `fs::read_to_string` after `use std::fs;`. A pattern without `::` names crates
+only, as in 1.0, so `*serde*` matches `serde_json`, but not `chrono::serde`, which `*::serde`
+matches. Repeated `matching` calls are OR alternatives:
 
 ```rust
 use archunit::{Checkable, project_files};
@@ -77,29 +84,64 @@ let rule = project_files()
 let _: &dyn Checkable = &rule;
 ```
 
-Use `should_not()` for a denylist instead. Cargo renames matter: a dependency renamed in
-`Cargo.toml` is matched by the name available to source code.
+Use `should_not()` for a denylist instead. A denylist failure lists the references into the
+forbidden modules and names those modules; an allowlist failure lists the references that no
+pattern allows:
+
+```rust
+use archunit::{Checkable, project_files};
+
+let no_io = project_files()
+    .in_path("src/domain/**")
+    .should_not()
+    .depend_on_external_modules()
+    .matching("std::fs")
+    .matching("std::net");
+
+let _: &dyn Checkable = &no_io;
+```
+
+Cargo renames matter: a dependency renamed in `Cargo.toml` is matched by the name available to
+source code. When imports for different `cfg`s lead one name to different paths, such as
+`std::os::unix` and `std::os::windows`, a reference through it is matched by the part the paths
+share, `std::os`.
 
 ## Cycles
 
-`have_no_cycles` checks cycles wholly inside the selected file set. Rust module ownership can add
-structural `Mod` and `PubUse` edges that are not executable coupling. Exclude those syntax kinds
-when that distinction is part of the policy:
+`have_no_cycles` checks cycles wholly inside the selected file set. Every dependency counts,
+including the structural `Mod` and `PubUse` edges of Rust module ownership, so a parent that
+declares `mod order;` and re-exports `pub use order::Order;` while `order.rs` uses the parent's
+error type forms a cycle with it.
+
+`ignoring_module_facades()` leaves out the facades of modules: every `mod` declaration, and every
+`pub use` re-export of a name from a module below the re-exporting one, such as that
+`pub use order::Order;` or `pub use crate::infra::db::Database;` in the crate root. A re-export
+from a sibling, a parent or another crate still counts: `pub use crate::engine::Engine;` in
+`config.rs` still forms a cycle with an `engine.rs` that uses `crate::config::Config`. Re-exports
+with a restricted visibility, such as `pub(crate) use`, are `pub use` re-exports too. To leave out
+whole syntax kinds instead, exclude them:
 
 ```rust
 use archunit::{Checkable, ImportKind, project_files};
 
-let rule = project_files()
+let facades_ignored = project_files()
+    .in_path("src/files**")
+    .should()
+    .have_no_cycles()
+    .ignoring_module_facades();
+let executable_only = project_files()
     .in_path("src/files**")
     .should()
     .have_no_cycles()
     .excluding_dependency_kinds([ImportKind::Mod, ImportKind::PubUse]);
 
-let _: &dyn Checkable = &rule;
+let _: [&dyn Checkable; 2] = [&facades_ignored, &executable_only];
 ```
 
-Filtering is evidence-aware. If a merged source-target edge also contains `Use`,
-`PathReference`, or another retained kind, the edge remains in the cycle graph with that evidence.
+The `Rule:` line names what a rule ignores: "files in path 'src/files**' should have no cycles,
+ignoring `pub use` re-exports from submodules and `mod` declarations". Filtering is evidence-aware.
+If a merged source-target edge also contains `Use`, `PathReference`, or another retained kind, the
+edge remains in the cycle graph with that evidence.
 
 A failing rule lists the shortest cycle through each file that is part of a cycle, with the
 reference behind every step, shortest cycles first. A few modules that `use super::*` and call each

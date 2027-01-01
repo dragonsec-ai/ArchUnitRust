@@ -4,7 +4,7 @@ use crate::common::fluentapi::subject_phrase;
 use crate::{
     common::{
         ArchUnitError, CheckOptions, Filter, PatternError, PatternTarget, ProjectLocator,
-        RegexFactory, SourceOptions, UserError, locate_project_from,
+        RegexFactory, UserError, locate_project_from,
     },
     metrics::{
         CountMetric, DistanceInfo, DistanceMetric, LcomMetric, MetricMeasurement, MetricSubject,
@@ -135,7 +135,7 @@ impl MetricsBuilder {
         self.validate_configuration()?;
 
         let project = locate_project_from(&self.project_locator)?;
-        let options = SourceOptions::new().with_dev_targets(check_options.includes_test_sources());
+        let options = check_options.source_options();
         let extracted = extract_project_metrics(&project, options)?;
         Ok(self.select(extracted))
     }

@@ -77,6 +77,33 @@ Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
 }
 
 #[test]
+fn the_readme_quickstart_rule_reports_a_dependency_on_the_module_file() {
+    let rule = project_files_in(fixture("module_file_project"))
+        .in_path("src/api/**")
+        .should_not()
+        .depend_on_files()
+        .in_path("src/database**")
+        .because("handlers reach the database only through the application layer");
+
+    assert_eq!(
+        failure_of(&rule),
+        format!(
+            r"Found 1 architecture violation:
+
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database**'
+Because:  handlers reach the database only through the application layer
+Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
+          'src/database**' = /\A(?:src/database.*)\z/
+
+  1. File 'src/api/handlers.rs' depends on forbidden file 'src/database.rs'.
+     src/api/handlers.rs:1:1 -> src/database.rs   use crate::database::connect
+
+{CLOSING_NOTE}"
+        )
+    );
+}
+
+#[test]
 fn a_layer_failure_keeps_a_reason_given_before_the_layers() {
     let rule = project_layers_in(fixture("layered_project"))
         .because("controllers delegate to services")

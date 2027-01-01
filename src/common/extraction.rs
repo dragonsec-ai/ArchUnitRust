@@ -18,6 +18,7 @@ mod reference_visitor;
 mod source_exclusions;
 mod source_file;
 mod source_options;
+mod test_code;
 mod use_tree;
 
 pub use cargo_project::{CargoProject, CargoTarget, CargoTargetKind};
@@ -30,6 +31,7 @@ pub use edge::Edge;
 pub use enumerate_source_files::{DEFAULT_EXCLUDED_DIRECTORIES, enumerate_source_files};
 pub use extract_dependencies::extract_dependencies;
 pub use extract_graph::GraphExtraction;
+pub(crate) use extract_graph::ModuleFacades;
 pub use graph::Graph;
 pub use graph_cache::{clear_graph_cache, extract_graph, extract_graph_with_options};
 pub(crate) use identifier::normalize_identifier;

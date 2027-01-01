@@ -16,6 +16,10 @@ use super::{
 };
 
 /// Executable rule over dependencies between project files.
+///
+/// Target selectors use AND semantics, also when a selector repeats: a dependency target must
+/// match each of them, so `in_path("src/**").in_path("**/shared/**")` selects only the files in a
+/// `shared` folder under `src`.
 #[derive(Debug, Clone)]
 #[must_use = "an architecture rule has no effect until it is checked"]
 pub struct DependOnFileCondition {
@@ -183,7 +187,25 @@ impl Checkable for DependOnFileCondition {
 
 #[cfg(test)]
 mod tests {
-    use crate::{common::PatternTarget, files::project_files_in};
+    use crate::{checkable::Checkable, common::PatternTarget, files::project_files_in};
+
+    #[test]
+    fn the_rule_line_joins_repeated_target_selectors_with_and() {
+        let rule = project_files_in("examples/layered")
+            .in_path("src/api/**")
+            .should()
+            .depend_on_files()
+            .in_path("src/**")
+            .in_path("**/shared/**");
+
+        assert_eq!(
+            rule.rule_description()
+                .expect("a file dependency rule describes itself")
+                .sentence(),
+            "files in path 'src/api/**' should only depend on files in path 'src/**' and in path \
+             '**/shared/**'"
+        );
+    }
 
     #[test]
     fn object_selectors_chain_immutably_with_and_semantics() {

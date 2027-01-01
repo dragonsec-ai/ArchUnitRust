@@ -102,6 +102,7 @@ are:
 | `with_fresh_graph(bool)` | read current Rust sources for this check while leaving the shared graph cache alone |
 | `with_clear_cache(bool)` | clear the process-wide graph cache before running this check |
 | `with_test_sources(bool)` | include Cargo test, example, and benchmark targets |
+| `with_test_code_excluded(bool)` | leave out the code that production targets compile only for tests |
 
 Pass the value to `check_with(&options)` or as the macro's second argument:
 
@@ -111,6 +112,30 @@ use archunit::{CheckOptions, assert_passes, project_files};
 let options = CheckOptions::new().with_test_sources(true);
 let rule = project_files().in_path("tests/**").should().have_no_cycles();
 assert_passes!(rule, options);
+```
+
+A production target is read whole by default, with the unit tests inside it. A unit test may
+import what the production code must not, so a rule about production code can fail because of it.
+`with_test_code_excluded(true)` leaves out the code that production targets compile only for
+tests: items under `#[cfg(test)]` or another `cfg` that holds only with `test`, such as
+`#[cfg(all(test, unix))]`, including the file of `#[cfg(test)] mod tests;` and every file below it,
+a file that starts with `#![cfg(test)]`, and functions marked `#[test]` or `#[tokio::test]`. Code
+under `#[cfg(any(test, feature = "testing"))]` also compiles without `test`, so it stays. With the
+option, the graph behind dependency rules, graph reports and distance metrics has no node for a
+test-only file, while count and LCOM metrics still read whole files. The option is independent of
+`with_test_sources`: test, example, and benchmark targets are always read whole. For the graph
+API, `SourceOptions::with_test_code_excluded` controls the same choice.
+
+```rust,no_run
+use archunit::{CheckOptions, assert_passes, project_files};
+
+let production_code = CheckOptions::new().with_test_code_excluded(true);
+let rule = project_files()
+    .in_path("src/service/**")
+    .should_not()
+    .depend_on_files()
+    .in_path("src/infra/**");
+assert_passes!(rule, production_code);
 ```
 
 ## Exclude sources for the whole workspace

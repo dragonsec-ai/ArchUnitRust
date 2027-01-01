@@ -67,9 +67,12 @@ impl DependOnExternalModuleCondition {
         self.builder.subject_filters()
     }
 
-    /// Returns the external-crate filters in chain order.
+    /// Returns the external module filters in chain order.
     ///
-    /// These filters combine with OR semantics.
+    /// These filters combine with OR semantics. Their target is [`PatternTarget::ModulePath`]:
+    /// each matches the path it names into a crate and every path below it.
+    ///
+    /// [`PatternTarget::ModulePath`]: crate::PatternTarget::ModulePath
     #[must_use]
     pub fn module_filters(&self) -> &[Filter] {
         &self.module_filters
@@ -89,9 +92,12 @@ impl DependOnExternalModuleCondition {
             .or(self.module_selector_error.as_ref())
     }
 
-    /// Adds another external crate pattern using OR semantics.
+    /// Adds another external module pattern using OR semantics.
+    ///
+    /// Like the first pattern, it matches the path it names into a crate and every path below it,
+    /// and without `::` it is matched against crate names only.
     pub fn matching(self, pattern: impl Into<crate::common::PatternSpec>) -> Self {
-        let filter = RegexFactory::default().path_matcher(pattern);
+        let filter = RegexFactory::default().module_path_matcher(pattern);
         self.with_filter(filter)
     }
 

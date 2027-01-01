@@ -60,12 +60,14 @@ fn api_does_not_reach_database() {
         .in_path("src/api/**")
         .should_not()
         .depend_on_files()
-        .in_path("src/database/**")
+        .in_path("src/database**")
         .because("handlers reach the database only through the application layer");
 
     assert_passes!(rule);
 }
 ```
+
+`src/database**` covers both the module file `src/database.rs` and the folder `src/database/`.
 
 `because` is optional. It says why the rule exists, and the reason is printed with every failure
 of the rule.
@@ -79,8 +81,10 @@ cargo test --test architecture
 ```
 
 Cargo also runs this test as part of the full suite. ArchUnitRust discovers the containing
-Cargo package or workspace and checks production targets. If the source selector matches no files,
-the test fails, so a renamed directory cannot silently disable the rule.
+Cargo package or workspace and checks production targets, including the unit tests inside them,
+such as `#[cfg(test)] mod tests`. A unit test may import what the production code must not; pass
+`CheckOptions::new().with_test_code_excluded(true)` to leave such code out. If the source selector
+matches no files, the test fails, so a renamed directory cannot silently disable the rule.
 
 To run the tests for every member of a Cargo workspace, use this command in CI.
 
@@ -292,6 +296,11 @@ let manageable_files = project_files().in_path("src/**").should().adhere_to(
 
 let _: [&dyn Checkable; 3] = [&services, &approved_crates, &manageable_files];
 ```
+
+An external module pattern can also name a module below a crate: `matching("std::fs")` covers
+`std::fs::read_to_string`, also where the code writes `fs::read_to_string` after `use std::fs;`.
+A pattern without `::` names crates only, so `*serde*` covers `serde_json`, but not
+`chrono::serde`, which `*::serde` covers.
 
 `FileInfo` exposes the normalized workspace-relative path, filename without extension, extension,
 containing directory, source text, and non-blank line count. Stored predicates are
@@ -621,11 +630,13 @@ For file rules, each stage has a small, fixed vocabulary:
 | Conditions | `have_no_cycles`, `have_name`, `be_in_folder`, `be_in_path`, `depend_on_files`, `depend_on_external_modules`, `adhere_to` |
 | Execute | `assert_passes!(rule)`, `rule.check()`, or `rule.check_with(&options)` |
 
-Chained subject selectors use AND semantics. Target selectors after `depend_on_files()` use OR
-semantics. A positive dependency condition is an allowlist for every outgoing dependency; a
-negated dependency condition is a denylist. Plain strings are case-sensitive, complete-candidate
-globs: `*` stays within one path segment, while `**` crosses separators. Builders consume and
-return values, so clone a partial builder when several rules share a scope.
+Chained selectors use AND semantics, for subjects and for the targets after `depend_on_files()`:
+`in_folder("src/shared").with_name("types.rs")` selects only `src/shared/types.rs`, and two
+`in_path` calls select only the files that match both. A positive dependency condition is an
+allowlist for every outgoing dependency; a negated dependency condition is a denylist. Plain
+strings are case-sensitive, complete-candidate globs: `*` stays within one path segment, while
+`**` crosses separators. Builders consume and return values, so clone a partial builder when
+several rules share a scope.
 
 Every check is strict about stale selectors. A scope that selects no files returns an
 `EmptyTestViolation` instead of silently passing. Make an intentionally optional scope explicit:
@@ -683,10 +694,10 @@ the quickstart rule fails with the rule, its reason, and the line and column of 
 ```text
 Found 1 architecture violation:
 
-Rule:     files in path 'src/api/**' should not depend on files in path 'src/database/**'
+Rule:     files in path 'src/api/**' should not depend on files in path 'src/database**'
 Because:  handlers reach the database only through the application layer
 Compiled: 'src/api/**' = /\A(?:src/api(?:/.*)?)\z/
-          'src/database/**' = /\A(?:src/database(?:/.*)?)\z/
+          'src/database**' = /\A(?:src/database.*)\z/
 
   1. File 'src/api/mod.rs' depends on forbidden file 'src/database/mod.rs'.
      src/api/mod.rs:2:5 -> src/database/mod.rs   crate::database::query
@@ -867,8 +878,11 @@ the files of `#[cfg_attr(..., path = "...")]`. When a module has one file per `c
 module lead to the first of them. In a crate whose `macro_rules!` macros declare modules, a file
 that no `mod` declaration reaches is read as the module its location names; elsewhere such a file
 is dead code and stays unread. Each such file is reported with an `unreached-file` diagnostic. A
-path into another crate of the workspace leads to that crate's root file rather than to the module
-it names. A file that fails to parse produces a diagnostic and is skipped. See
+path into another crate of the workspace leads to the module it names there, and a path through
+`pub use` re-exports of the same crate depends on the module it names and on the file that defines
+the name. A re-export of another crate's name, a glob re-export, and a re-export with one target
+per `cfg` keep only the dependency on the re-exporting file. A file that fails to parse produces a
+diagnostic and is skipped. See
 [how extraction works](https://dragonsec-ai.github.io/ArchUnitRust/internals.html).
 
 ### Executable self-architecture
